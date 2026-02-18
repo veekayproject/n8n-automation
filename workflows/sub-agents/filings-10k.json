@@ -1,170 +1,228 @@
 {
-  "name": "Sub-Agent: SEC Filings (10-K / 8-K)",
+  "name": "06 - Sub-Agent: SEC Filings (10-K / 8-K)",
   "nodes": [
     {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90001",
+      "name": "Webhook: Filings Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 360],
+      "webhookId": "filings-agent",
       "parameters": {
         "httpMethod": "POST",
         "path": "filings-agent",
-        "responseMode": "lastNode"
-      },
-      "id": "webhook-input",
-      "name": "Webhook Input",
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 1,
-      "position": [240, 300]
+        "responseMode": "lastNode",
+        "options": {}
+      }
     },
     {
-      "parameters": {
-        "jsCode": "const body = $input.first().json;\nconst company = body.company;\nif (!company.ticker && !company.explorium_id) {\n  // Non-public company - skip filings agent\n  return [{ json: { workflow: 'filings-10k', status: 'skipped', reason: 'no ticker or explorium_id' } }];\n}\nreturn [{ json: { company, run_id: body.run_id } }];"
-      },
-      "id": "validate-input",
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90002",
       "name": "Validate Input",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [460, 300]
+      "position": [420, 360],
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst company = body.company;\nif (!company) throw new Error('Missing company');\nif (!company.ticker && !company.explorium_id) {\n  return [{ json: { workflow: 'filings-10k', status: 'skipped', reason: 'no ticker, likely private company' } }];\n}\nreturn [{ json: { company, run_id: body.run_id || 'manual' } }];"
+      }
     },
     {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90003",
+      "name": "Explorium: Get Filings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [640, 360],
       "parameters": {
+        "method": "POST",
         "url": "https://api.explorium.ai/v1/companies/sec_filings",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            { "name": "company_domain", "value": "={{ $json.company.domain }}" },
-            { "name": "ticker", "value": "={{ $json.company.ticker }}" },
-            { "name": "filing_types", "value": "10-K,10-Q,8-K,DEF 14A,S-1" },
-            { "name": "lookback_days", "value": "365" },
-            { "name": "include_highlights", "value": "true" }
-          ]
-        },
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $json.company.domain, ticker: $json.company.ticker, filing_types: '10-K,10-Q,8-K,DEF 14A,S-1', lookback_days: 365, include_highlights: true }) }}",
         "options": { "timeout": 25000 }
       },
-      "id": "explorium-filings",
-      "name": "Explorium API: SEC Filings",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [680, 300],
       "credentials": {
-        "httpHeaderAuth": { "id": "explorium-api-credentials", "name": "Explorium API Key" }
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
       }
     },
     {
-      "parameters": {
-        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst filings = raw.data?.filings || raw.filings || [];\n\nconst filingTypeMap = {\n  '10-K': { event_type: 'sec_filing_10k', base_score: 80 },\n  '10-Q': { event_type: 'sec_filing_10k', base_score: 60 },\n  '8-K': { event_type: 'sec_filing_8k', base_score: 70 },\n  'DEF 14A': { event_type: 'sec_filing_proxy', base_score: 55 },\n  'S-1': { event_type: 'ipo', base_score: 95 }\n};\n\nreturn filings.map(filing => {\n  const uniqueKey = `${company.domain}::filing::${filing.accession_number || filing.filing_id}`;\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n  const mapped = filingTypeMap[filing.form_type] || { event_type: 'sec_filing_10k', base_score: 50 };\n  \n  return {\n    json: {\n      company_id: company.id,\n      signal_type: 'sec_filing',\n      source: 'sec_edgar',\n      source_url: filing.sec_url || `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${filing.cik}&type=${filing.form_type}`,\n      signal_hash: hash,\n      raw_data: filing,\n      normalized_data: {\n        form_type: filing.form_type,\n        accession_number: filing.accession_number,\n        filed_date: filing.filed_date,\n        period_of_report: filing.period_of_report,\n        fiscal_year: filing.fiscal_year,\n        revenue: filing.highlights?.revenue || null,\n        revenue_growth_pct: filing.highlights?.revenue_growth_pct || null,\n        net_income: filing.highlights?.net_income || null,\n        employees: filing.highlights?.employees || null,\n        key_risks: filing.highlights?.key_risks || [],\n        key_highlights: filing.highlights?.summary || null\n      },\n      event_date: filing.filed_date ? filing.filed_date.slice(0, 10) : null,\n      _base_score: mapped.base_score,\n      _event_type: mapped.event_type\n    }\n  };\n});"
-      },
-      "id": "normalize-filings",
-      "name": "Normalize Filing Data",
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90004",
+      "name": "Normalize Filings",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [900, 300]
-    },
-    {
+      "position": [860, 360],
       "parameters": {
-        "operation": "upsert",
-        "table": "signals",
-        "matchingColumns": ["signal_hash"]
-      },
-      "id": "upsert-signal",
-      "name": "Upsert Signal",
-      "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
-      "position": [1120, 300],
-      "credentials": {
-        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst filings = raw.data?.filings || raw.filings || [];\nconst typeMap = {\n  '10-K': 'sec_filing_10k', '10-Q': 'sec_filing_10k',\n  '8-K': 'sec_filing_8k', 'DEF 14A': 'sec_filing_proxy', 'S-1': 'ipo'\n};\nreturn filings.map(f => {\n  const key  = `${company.domain}::filing::${f.accession_number||f.filing_id}`;\n  const hash = Buffer.from(key).toString('base64').replace(/[^a-z0-9]/gi,'').substring(0,64).padEnd(64,'0');\n  return { json: {\n    company_id: company.id,\n    signal_type: 'sec_filing',\n    source: 'sec_edgar',\n    source_url: f.sec_url || null,\n    signal_hash: hash,\n    raw_data: f,\n    normalized_data: {\n      form_type: f.form_type,\n      accession_number: f.accession_number,\n      filed_date: f.filed_date,\n      period_of_report: f.period_of_report,\n      revenue: f.highlights?.revenue || null,\n      revenue_growth_pct: f.highlights?.revenue_growth_pct || null,\n      net_income: f.highlights?.net_income || null,\n      employees: f.highlights?.employees || null,\n      key_highlights: f.highlights?.summary || null\n    },\n    event_date: (f.filed_date||'').slice(0,10) || null,\n    _mapped_event_type: typeMap[f.form_type] || 'sec_filing_10k'\n  } };\n});"
       }
     },
     {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90005",
+      "name": "Upsert Signal (Dedup)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1080, 360],
       "parameters": {
+        "operation": "upsert",
+        "tableId": "signals",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "company_id",      "fieldValue": "={{ $json.company_id }}" },
+            { "fieldId": "signal_type",     "fieldValue": "={{ $json.signal_type }}" },
+            { "fieldId": "source",          "fieldValue": "={{ $json.source }}" },
+            { "fieldId": "source_url",      "fieldValue": "={{ $json.source_url }}" },
+            { "fieldId": "signal_hash",     "fieldValue": "={{ $json.signal_hash }}" },
+            { "fieldId": "raw_data",        "fieldValue": "={{ JSON.stringify($json.raw_data) }}" },
+            { "fieldId": "normalized_data", "fieldValue": "={{ JSON.stringify($json.normalized_data) }}" },
+            { "fieldId": "event_date",      "fieldValue": "={{ $json.event_date }}" }
+          ]
+        },
+        "matchingColumns": ["signal_hash"]
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90006",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 360],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "chk", "leftValue": "={{ $json.is_processed }}", "rightValue": false, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90007",
+      "name": "AI: Analyze Filing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1520, 240],
+      "parameters": {
+        "method": "POST",
         "url": "https://api.openai.com/v1/chat/completions",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.1,\n  \"max_tokens\": 700,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a financial analyst specializing in SEC filings. Analyze the filing highlights and return JSON:\\n{\\n  \\\"event_type\\\": \\\"sec_filing_10k\\\" | \\\"sec_filing_8k\\\" | \\\"sec_filing_proxy\\\" | \\\"ipo\\\",\\n  \\\"event_subtype\\\": string (e.g. \\\"annual_report\\\", \\\"material_event\\\", \\\"proxy_vote\\\"),\\n  \\\"title\\\": string,\\n  \\\"summary\\\": string (2-3 sentences: key financial metrics, notable changes, strategic signals),\\n  \\\"importance_score\\\": integer 0-100 (10-K=75-85, 8-K material event=70-80, S-1=90-95, 10-Q=55-65),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"financial_signals\\\": array of strings (notable financial facts),\\n  \\\"tags\\\": array of strings\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\n\\nFiling Data:\\n{{ JSON.stringify($json.normalized_data, null, 2) }}\"\n    }\n  ]\n}",
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ model: 'gpt-4o-mini', temperature: 0.1, max_tokens: 700, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'You analyze SEC filings for B2B sales intelligence. Return ONLY valid JSON: {\"event_type\":\"sec_filing_10k|sec_filing_8k|sec_filing_proxy|ipo\",\"event_subtype\":\"annual_report|material_event|proxy_vote\",\"title\":\"headline\",\"summary\":\"2-3 sentences: key financial metrics, notable changes, strategic signals\",\"importance_score\":78,\"confidence_score\":90,\"financial_signals\":[\"Revenue grew 23% YoY to $500M\"],\"tags\":[\"10-k\",\"annual-report\"]}. Importance: 10-K=75-85, 8-K material event=70-80, S-1=90-95, 10-Q=55-65.' }, { role: 'user', content: 'Company: ' + $('Validate Input').item.json.company.name + '\\n\\nFiling:\\n' + JSON.stringify($json.normalized_data, null, 2) } ] }) }}",
         "options": { "timeout": 20000 }
       },
-      "id": "ai-classify",
-      "name": "AI: Analyze Filing",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [1340, 300],
       "credentials": {
-        "httpHeaderAuth": { "id": "openai-credentials", "name": "OpenAI API Key" }
+        "httpHeaderAuth": { "id": "3", "name": "OpenAI API Key" }
       }
     },
     {
-      "parameters": {
-        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{\n  json: {\n    signal_id: signal.id, company_id: company.id,\n    event_type: ai.event_type, event_subtype: ai.event_subtype,\n    title: ai.title, summary: ai.summary,\n    importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n    event_date: signal.event_date,\n    new_value: { ...signal.normalized_data, financial_signals: ai.financial_signals },\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: ai.tags || []\n  }\n}];"
-      },
-      "id": "build-event",
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90008",
       "name": "Build Event",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1560, 300]
+      "position": [1740, 240],
+      "parameters": {
+        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal (Dedup)').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{ json: {\n  signal_id: signal.id, company_id: company.id,\n  event_type: ai.event_type, event_subtype: ai.event_subtype,\n  title: ai.title, summary: ai.summary,\n  importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n  event_date: signal.event_date,\n  new_value: JSON.stringify({ ...signal.normalized_data, financial_signals: ai.financial_signals }),\n  source_urls: JSON.stringify(signal.source_url ? [signal.source_url] : []),\n  tags: JSON.stringify(ai.tags || []),\n  metadata: JSON.stringify({ run_id: $('Validate Input').item.json.run_id })\n} }];"
+      }
     },
     {
-      "parameters": { "operation": "insert", "table": "events" },
-      "id": "insert-event",
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c90009",
       "name": "Insert Event",
       "type": "n8n-nodes-base.supabase",
       "typeVersion": 1,
-      "position": [1780, 300],
-      "credentials": { "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" } }
-    },
-    {
+      "position": [1960, 240],
       "parameters": {
-        "conditions": { "conditions": [{ "leftValue": "={{ $json.importance_score }}", "rightValue": 65, "operator": { "type": "number", "operation": "gte" } }] }
-      },
-      "id": "importance-check",
-      "name": "Alert Threshold?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [2000, 300]
-    },
-    {
-      "parameters": {
-        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
-        "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            { "name": "event", "value": "={{ $json }}" },
-            { "name": "company", "value": "={{ $('Validate Input').item.json.company }}" }
+        "operation": "insert",
+        "tableId": "events",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "signal_id",        "fieldValue": "={{ $json.signal_id }}" },
+            { "fieldId": "company_id",       "fieldValue": "={{ $json.company_id }}" },
+            { "fieldId": "event_type",       "fieldValue": "={{ $json.event_type }}" },
+            { "fieldId": "event_subtype",    "fieldValue": "={{ $json.event_subtype }}" },
+            { "fieldId": "title",            "fieldValue": "={{ $json.title }}" },
+            { "fieldId": "summary",          "fieldValue": "={{ $json.summary }}" },
+            { "fieldId": "importance_score", "fieldValue": "={{ $json.importance_score }}" },
+            { "fieldId": "confidence_score", "fieldValue": "={{ $json.confidence_score }}" },
+            { "fieldId": "event_date",       "fieldValue": "={{ $json.event_date }}" },
+            { "fieldId": "new_value",        "fieldValue": "={{ $json.new_value }}" },
+            { "fieldId": "source_urls",      "fieldValue": "={{ $json.source_urls }}" },
+            { "fieldId": "tags",             "fieldValue": "={{ $json.tags }}" },
+            { "fieldId": "metadata",         "fieldValue": "={{ $json.metadata }}" }
           ]
         }
       },
-      "id": "trigger-alert",
-      "name": "Trigger Alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [2220, 200]
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
     },
     {
-      "parameters": { "jsCode": "return [{ json: { workflow: 'filings-10k', status: 'ok' } }];" },
-      "id": "respond",
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c9000a",
+      "name": "High Importance? (>=65)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2180, 240],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "chk", "leftValue": "={{ $json.importance_score }}", "rightValue": 65, "operator": { "type": "number", "operation": "gte" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c9000b",
+      "name": "Call Alert Dispatcher",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2400, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ event: $json, company: $('Validate Input').item.json.company }) }}",
+        "options": { "timeout": 15000 }
+      }
+    },
+    {
+      "id": "f6a7b8c9-0006-0006-0006-f6a7b8c9000c",
       "name": "Respond to Master",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [2440, 300]
+      "position": [2620, 360],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"workflow\": \"filings-10k\", \"status\": \"ok\" }"
+      }
     }
   ],
   "connections": {
-    "Webhook Input": { "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]] },
-    "Validate Input": { "main": [[{ "node": "Explorium API: SEC Filings", "type": "main", "index": 0 }]] },
-    "Explorium API: SEC Filings": { "main": [[{ "node": "Normalize Filing Data", "type": "main", "index": 0 }]] },
-    "Normalize Filing Data": { "main": [[{ "node": "Upsert Signal", "type": "main", "index": 0 }]] },
-    "Upsert Signal": { "main": [[{ "node": "AI: Analyze Filing", "type": "main", "index": 0 }]] },
-    "AI: Analyze Filing": { "main": [[{ "node": "Build Event", "type": "main", "index": 0 }]] },
-    "Build Event": { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
-    "Insert Event": { "main": [[{ "node": "Alert Threshold?", "type": "main", "index": 0 }]] },
-    "Alert Threshold?": {
+    "Webhook: Filings Input":  { "main": [[{ "node": "Validate Input",      "type": "main", "index": 0 }]] },
+    "Validate Input":          { "main": [[{ "node": "Explorium: Get Filings","type": "main", "index": 0 }]] },
+    "Explorium: Get Filings":  { "main": [[{ "node": "Normalize Filings",   "type": "main", "index": 0 }]] },
+    "Normalize Filings":       { "main": [[{ "node": "Upsert Signal (Dedup)","type": "main", "index": 0 }]] },
+    "Upsert Signal (Dedup)":   { "main": [[{ "node": "Already Processed?",  "type": "main", "index": 0 }]] },
+    "Already Processed?": {
       "main": [
-        [{ "node": "Trigger Alert", "type": "main", "index": 0 }],
-        [{ "node": "Respond to Master", "type": "main", "index": 0 }]
+        [{ "node": "AI: Analyze Filing", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master",  "type": "main", "index": 0 }]
       ]
     },
-    "Trigger Alert": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
+    "AI: Analyze Filing":      { "main": [[{ "node": "Build Event",  "type": "main", "index": 0 }]] },
+    "Build Event":             { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
+    "Insert Event":            { "main": [[{ "node": "High Importance? (>=65)", "type": "main", "index": 0 }]] },
+    "High Importance? (>=65)": {
+      "main": [
+        [{ "node": "Call Alert Dispatcher", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master",     "type": "main", "index": 0 }]
+      ]
+    },
+    "Call Alert Dispatcher": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
   },
-  "settings": { "executionOrder": "v1" },
-  "tags": ["intelligence", "sub-agent", "filings", "sec"]
+  "pinData": {},
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true },
+  "staticData": null,
+  "tags": [{ "name": "intelligence" }, { "name": "sub-agent" }, { "name": "filings" }]
 }

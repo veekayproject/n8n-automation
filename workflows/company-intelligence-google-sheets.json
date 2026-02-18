@@ -1,0 +1,500 @@
+{
+  "name": "Company Intelligence - Google Sheets",
+  "nodes": [
+    {
+      "id": "aa000001-0000-0000-0000-000000000001",
+      "name": "Schedule: Every 6h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [160, 300],
+      "parameters": {
+        "rule": { "interval": [{ "field": "hours", "hoursInterval": 6 }] }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000002",
+      "name": "Manual Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [160, 460],
+      "webhookId": "run-intelligence-manual",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-intelligence",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000003",
+      "name": "Merge Triggers",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [360, 380],
+      "parameters": { "mode": "chooseBranch", "chooseBranch": { "mode": "waitForBoth" }, "options": {} }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000004",
+      "name": "Read Companies Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [560, 380],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Companies",
+          "mode": "name"
+        },
+        "options": { "headerRow": 1 }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000005",
+      "name": "Filter Active Companies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 380],
+      "parameters": {
+        "jsCode": "// Filter only active companies\n// Expected sheet columns: company_name, website, is_active (TRUE/FALSE), tracking_tier (1/2/3)\nconst all = $input.all().map(i => i.json);\nconst active = all.filter(c => {\n  const active = String(c.is_active || '').toUpperCase();\n  return active === 'TRUE' || active === '1' || active === 'YES';\n});\n\nif (active.length === 0) {\n  throw new Error('No active companies found in Google Sheet. Check your Companies tab and is_active column.');\n}\n\nconsole.log(`Found ${active.length} active companies to process`);\nreturn active.map(c => ({ json: c }));"
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000006",
+      "name": "Loop: One Company at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1000, 380],
+      "parameters": { "batchSize": 1, "options": {} }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000007",
+      "name": "API: Get Leadership Changes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1220, 200],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.explorium.ai/v1/companies/leadership",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $json.website, include_recent_changes: true, lookback_days: 90 }) }}",
+        "options": { "timeout": 20000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000008",
+      "name": "API: Get Funding Rounds",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1220, 340],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.explorium.ai/v1/companies/funding",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $('Loop: One Company at a Time').item.json.website, lookback_days: 180 }) }}",
+        "options": { "timeout": 20000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000009",
+      "name": "API: Get M&A & Partnerships",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1220, 480],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.explorium.ai/v1/companies/ma_activity",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $('Loop: One Company at a Time').item.json.website, lookback_days: 365, include_type: 'acquisition,merger,partnership,joint_venture' }) }}",
+        "options": { "timeout": 20000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000010",
+      "name": "API: Get News & Press",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1220, 620],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.explorium.ai/v1/companies/news",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $('Loop: One Company at a Time').item.json.website, lookback_days: 30, source_types: 'press_release,news_article', max_results: 15 }) }}",
+        "options": { "timeout": 20000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000011",
+      "name": "Combine & Normalize All Signals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1480, 420],
+      "parameters": {
+        "jsCode": "// Pull company context\nconst company = $('Loop: One Company at a Time').item.json;\nconst companyName = company.company_name || company.name || '';\nconst companyDomain = company.website || company.domain || '';\n\n// Pull all 4 API responses\nconst leadershipRaw = $('API: Get Leadership Changes').item.json;\nconst fundingRaw    = $('API: Get Funding Rounds').item.json;\nconst maRaw         = $('API: Get M&A & Partnerships').item.json;\nconst newsRaw       = $('API: Get News & Press').item.json;\n\nfunction makeHash(str) {\n  // Simple deterministic hash (not crypto-secure, but sufficient for dedup)\n  return Buffer.from(str).toString('base64').replace(/[^a-zA-Z0-9]/g, '').substring(0, 60);\n}\n\nconst signals = [];\n\n// ── LEADERSHIP ──────────────────────────────────────────────────────────────\nconst leaders = leadershipRaw.data?.leaders || leadershipRaw.leaders || [];\nleaders.forEach(p => {\n  const uniqueKey = `${companyDomain}::leadership::${p.person_id || p.name || ''}::${p.title || ''}`;\n  signals.push({\n    signal_hash:     makeHash(uniqueKey),\n    company_name:    companyName,\n    website:         companyDomain,\n    signal_type:     'leadership_change',\n    raw_payload:     JSON.stringify(p),\n    normalized: {\n      person_name:      p.name || p.full_name || '',\n      current_title:    p.title || p.current_role || '',\n      is_recent_hire:   p.is_new_hire || false,\n      start_date:       p.start_date || null,\n      previous_company: p.previous_company || null,\n      linkedin_url:     p.linkedin_url || null\n    },\n    event_date:  p.start_date ? p.start_date.slice(0,10) : null,\n    source_url:  p.linkedin_url || null\n  });\n});\n\n// ── FUNDING ─────────────────────────────────────────────────────────────────\nconst rounds = fundingRaw.data?.funding_rounds || fundingRaw.funding_rounds || [];\nrounds.forEach(r => {\n  const uniqueKey = `${companyDomain}::funding::${r.round_id || r.date || ''}::${r.amount || ''}`;\n  signals.push({\n    signal_hash:     makeHash(uniqueKey),\n    company_name:    companyName,\n    website:         companyDomain,\n    signal_type:     'funding',\n    raw_payload:     JSON.stringify(r),\n    normalized: {\n      round_type:    r.round_type || r.series || '',\n      amount_usd:    r.amount_usd || r.amount || null,\n      announced_date: r.announced_date || r.date || null,\n      investors:     (r.investors || []).join(', '),\n      lead_investor: r.lead_investor || null\n    },\n    event_date: (r.announced_date || r.date || '').slice(0,10) || null,\n    source_url: r.announcement_url || null\n  });\n});\n\n// ── M&A / PARTNERSHIPS ───────────────────────────────────────────────────────\nconst deals = maRaw.data?.deals || maRaw.deals || [];\ndeals.forEach(d => {\n  const uniqueKey = `${companyDomain}::ma::${d.deal_id || d.target_name || ''}::${d.announced_date || ''}`;\n  const isPartner = (d.deal_type || '').toLowerCase().includes('partner');\n  signals.push({\n    signal_hash:     makeHash(uniqueKey),\n    company_name:    companyName,\n    website:         companyDomain,\n    signal_type:     isPartner ? 'partnership' : 'acquisition',\n    raw_payload:     JSON.stringify(d),\n    normalized: {\n      deal_type:      d.deal_type || '',\n      target_name:    d.target_name || d.partner_name || '',\n      deal_value_usd: d.deal_value_usd || null,\n      announced_date: d.announced_date || null,\n      status:         d.status || 'announced'\n    },\n    event_date: (d.announced_date || '').slice(0,10) || null,\n    source_url: d.announcement_url || null\n  });\n});\n\n// ── NEWS / PRESS RELEASES ────────────────────────────────────────────────────\nconst articles = (newsRaw.data?.articles || newsRaw.articles || [])\n  .filter(a => a.source_type === 'press_release' || (a.relevance_score || 0) > 0.65 || a.is_official_source);\narticles.forEach(a => {\n  const uniqueKey = `${companyDomain}::press::${a.article_id || a.url || a.headline || ''}`;\n  signals.push({\n    signal_hash:     makeHash(uniqueKey),\n    company_name:    companyName,\n    website:         companyDomain,\n    signal_type:     'press_release',\n    raw_payload:     JSON.stringify(a),\n    normalized: {\n      headline:       a.headline || a.title || '',\n      excerpt:        (a.summary || a.excerpt || '').slice(0, 400),\n      published_date: a.published_date || a.date || null,\n      source_name:    a.source_name || a.publisher || ''\n    },\n    event_date: (a.published_date || a.date || '').slice(0,10) || null,\n    source_url: a.url || null\n  });\n});\n\nconsole.log(`[${companyName}] Total signals found: ${signals.length}`);\nreturn signals.map(s => ({ json: s }));"
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000012",
+      "name": "Split: One Signal at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1720, 420],
+      "parameters": { "batchSize": 1, "options": {} }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000013",
+      "name": "Check: Signal Already in Sheet?",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1940, 420],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Signals",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "signal_hash",
+              "lookupValue": "={{ $json.signal_hash }}"
+            }
+          ]
+        },
+        "options": { "headerRow": 1 }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000014",
+      "name": "Is New Signal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2160, 420],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "check-new",
+              "leftValue": "={{ $json.signal_hash }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "isEmpty" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000015",
+      "name": "Skip: Already Processed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [2380, 560],
+      "parameters": {}
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000016",
+      "name": "AI: Classify & Summarize Signal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2380, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({\n  model: 'gpt-4o-mini',\n  temperature: 0.2,\n  max_tokens: 500,\n  response_format: { type: 'json_object' },\n  messages: [\n    {\n      role: 'system',\n      content: 'You are a B2B sales intelligence analyst. Classify the company signal and return ONLY valid JSON with this exact structure:\\n{\"event_type\":\"new_executive|executive_departure|funding_round|ipo|acquisition|merger|partnership|press_release|product_launch|strategic_shift|other\",\"event_subtype\":\"specific subtype in snake_case\",\"title\":\"one-line headline max 120 chars\",\"summary\":\"2-3 sentences: what happened and why it matters strategically for a sales team\",\"importance_score\":85,\"confidence_score\":90,\"entity_name\":\"person or org name if applicable or null\",\"entity_role\":\"role/title if applicable or null\",\"tags\":[\"tag1\",\"tag2\",\"tag3\"]}\\n\\nImportance scoring: CEO/President change=90-100, CRO/CFO/COO change=80-92, SVP/VP change=60-80, IPO/Large M&A=88-95, Series B+/Major partnership=70-85, Press release=45-65, Minor news=20-44.'\n    },\n    {\n      role: 'user',\n      content: 'Company: ' + $('Split: One Signal at a Time').item.json.company_name + '\\nWebsite: ' + $('Split: One Signal at a Time').item.json.website + '\\nSignal Type: ' + $('Split: One Signal at a Time').item.json.signal_type + '\\n\\nSignal Data:\\n' + JSON.stringify($('Split: One Signal at a Time').item.json.normalized, null, 2)\n    }\n  ]\n}) }}",
+        "options": { "timeout": 15000 }
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "3", "name": "OpenAI API Key" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000017",
+      "name": "Build Final Signal Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2620, 300],
+      "parameters": {
+        "jsCode": "const aiRaw = $input.first().json.choices[0].message.content;\nlet ai = {};\ntry { ai = JSON.parse(aiRaw); } catch(e) { ai = { event_type: 'other', title: 'Parse error', summary: aiRaw.slice(0,200), importance_score: 30, confidence_score: 50, tags: [] }; }\n\nconst signal = $('Split: One Signal at a Time').item.json;\n\nconst importanceLabel = ai.importance_score >= 80 ? 'Critical' : ai.importance_score >= 60 ? 'High' : ai.importance_score >= 40 ? 'Medium' : 'Low';\n\nconst signalTypeLabel = {\n  leadership_change: 'Leadership Change',\n  funding: 'Funding Round',\n  acquisition: 'Acquisition',\n  partnership: 'Partnership',\n  press_release: 'Press Release'\n}[signal.signal_type] || signal.signal_type;\n\nreturn [{\n  json: {\n    // ── For Google Sheets columns ───────────────────────────────────────\n    signal_hash:      signal.signal_hash,\n    company_name:     signal.company_name,\n    website:          signal.website,\n    signal_type:      signalTypeLabel,\n    event_type:       ai.event_type || '',\n    event_subtype:    ai.event_subtype || '',\n    title:            ai.title || '',\n    summary:          ai.summary || '',\n    importance_score: ai.importance_score || 0,\n    importance_label: importanceLabel,\n    confidence_score: ai.confidence_score || 0,\n    entity_name:      ai.entity_name || '',\n    entity_role:      ai.entity_role || '',\n    event_date:       signal.event_date || '',\n    source_url:       signal.source_url || '',\n    tags:             (ai.tags || []).join(', '),\n    is_alerted:       'FALSE',\n    created_at:       new Date().toISOString(),\n\n    // ── For alert messages (internal use) ────────────────────────────────\n    _importance_score_num: ai.importance_score || 0,\n    _slack_text: `*${signalTypeLabel}* — ${signal.company_name}\\n*${ai.title}*\\n${ai.summary}\\n*Importance:* ${importanceLabel} (${ai.importance_score}/100)${ai.entity_name ? '\\n*Person:* ' + ai.entity_name + (ai.entity_role ? ' — ' + ai.entity_role : '') : ''}${signal.source_url ? '\\n*Source:* ' + signal.source_url : ''}\\n_${signal.website} • ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })} ET_`\n  }\n}];"
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000018",
+      "name": "Is Important? (score >= 60)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2840, 300],
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "chk-importance",
+              "leftValue": "={{ $json._importance_score_num }}",
+              "rightValue": 60,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000019",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [3060, 180],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "id"
+        },
+        "blocksUi": "={{ JSON.stringify([\n  {\n    \"type\": \"header\",\n    \"text\": { \"type\": \"plain_text\", \"text\": ($json._importance_score_num >= 80 ? '🔴' : '🟠') + ' ' + $json.signal_type + ' — ' + $json.company_name, \"emoji\": true }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": { \"type\": \"mrkdwn\", \"text\": '*' + $json.title + '*' }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": { \"type\": \"mrkdwn\", \"text\": $json.summary }\n  },\n  {\n    \"type\": \"section\",\n    \"fields\": [\n      { \"type\": \"mrkdwn\", \"text\": '*Signal Type:*\\n' + $json.signal_type },\n      { \"type\": \"mrkdwn\", \"text\": '*Importance:*\\n' + $json.importance_label + ' (' + $json.importance_score + '/100)' },\n      $json.entity_name ? { \"type\": \"mrkdwn\", \"text\": '*Person:*\\n' + $json.entity_name + ($json.entity_role ? ' — ' + $json.entity_role : '') } : null,\n      $json.event_date ? { \"type\": \"mrkdwn\", \"text\": '*Event Date:*\\n' + $json.event_date } : null\n    ].filter(Boolean)\n  },\n  $json.source_url ? { \"type\": \"section\", \"text\": { \"type\": \"mrkdwn\", \"text\": '*Source:* <' + $json.source_url + '|' + ($json.website || $json.company_name) + '>' } } : null,\n  {\n    \"type\": \"context\",\n    \"elements\": [{ \"type\": \"mrkdwn\", \"text\": '_' + $json.website + ' • ' + new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }) + ' ET_' }]\n  }\n].filter(Boolean)) }}",
+        "otherOptions": { "includeLinkToWorkflow": false }
+      },
+      "credentials": {
+        "slackOAuth2Api": { "id": "11", "name": "Slack OAuth2" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000020",
+      "name": "Push to Replit App",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3060, 320],
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_REPLIT_WEBHOOK_URL",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_name: $json.company_name, website: $json.website, signal_type: $json.signal_type, event_type: $json.event_type, event_subtype: $json.event_subtype, title: $json.title, summary: $json.summary, importance_score: $json.importance_score, importance_label: $json.importance_label, confidence_score: $json.confidence_score, entity_name: $json.entity_name, entity_role: $json.entity_role, event_date: $json.event_date, source_url: $json.source_url, tags: $json.tags, created_at: $json.created_at }) }}",
+        "options": { "timeout": 10000 }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000021",
+      "name": "Append to Signals Sheet (Alerted)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [3060, 460],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Signals",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "signal_hash":      "={{ $json.signal_hash }}",
+            "company_name":     "={{ $json.company_name }}",
+            "website":          "={{ $json.website }}",
+            "signal_type":      "={{ $json.signal_type }}",
+            "event_type":       "={{ $json.event_type }}",
+            "event_subtype":    "={{ $json.event_subtype }}",
+            "title":            "={{ $json.title }}",
+            "summary":          "={{ $json.summary }}",
+            "importance_score": "={{ $json.importance_score }}",
+            "importance_label": "={{ $json.importance_label }}",
+            "confidence_score": "={{ $json.confidence_score }}",
+            "entity_name":      "={{ $json.entity_name }}",
+            "entity_role":      "={{ $json.entity_role }}",
+            "event_date":       "={{ $json.event_date }}",
+            "source_url":       "={{ $json.source_url }}",
+            "tags":             "={{ $json.tags }}",
+            "is_alerted":       "TRUE",
+            "created_at":       "={{ $json.created_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": { "headerRow": 1 }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    },
+    {
+      "id": "aa000001-0000-0000-0000-000000000022",
+      "name": "Append to Signals Sheet (Not Alerted)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [3060, 600],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Signals",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "signal_hash":      "={{ $json.signal_hash }}",
+            "company_name":     "={{ $json.company_name }}",
+            "website":          "={{ $json.website }}",
+            "signal_type":      "={{ $json.signal_type }}",
+            "event_type":       "={{ $json.event_type }}",
+            "event_subtype":    "={{ $json.event_subtype }}",
+            "title":            "={{ $json.title }}",
+            "summary":          "={{ $json.summary }}",
+            "importance_score": "={{ $json.importance_score }}",
+            "importance_label": "={{ $json.importance_label }}",
+            "confidence_score": "={{ $json.confidence_score }}",
+            "entity_name":      "={{ $json.entity_name }}",
+            "entity_role":      "={{ $json.entity_role }}",
+            "event_date":       "={{ $json.event_date }}",
+            "source_url":       "={{ $json.source_url }}",
+            "tags":             "={{ $json.tags }}",
+            "is_alerted":       "FALSE",
+            "created_at":       "={{ $json.created_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": { "headerRow": 1 }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: Every 6h": {
+      "main": [[{ "node": "Merge Triggers", "type": "main", "index": 0 }]]
+    },
+    "Manual Webhook Trigger": {
+      "main": [[{ "node": "Merge Triggers", "type": "main", "index": 1 }]]
+    },
+    "Merge Triggers": {
+      "main": [[{ "node": "Read Companies Sheet", "type": "main", "index": 0 }]]
+    },
+    "Read Companies Sheet": {
+      "main": [[{ "node": "Filter Active Companies", "type": "main", "index": 0 }]]
+    },
+    "Filter Active Companies": {
+      "main": [[{ "node": "Loop: One Company at a Time", "type": "main", "index": 0 }]]
+    },
+    "Loop: One Company at a Time": {
+      "main": [[
+        { "node": "API: Get Leadership Changes",  "type": "main", "index": 0 },
+        { "node": "API: Get Funding Rounds",      "type": "main", "index": 0 },
+        { "node": "API: Get M&A & Partnerships",  "type": "main", "index": 0 },
+        { "node": "API: Get News & Press",        "type": "main", "index": 0 }
+      ]]
+    },
+    "API: Get Leadership Changes":  { "main": [[{ "node": "Combine & Normalize All Signals", "type": "main", "index": 0 }]] },
+    "API: Get Funding Rounds":      { "main": [[{ "node": "Combine & Normalize All Signals", "type": "main", "index": 0 }]] },
+    "API: Get M&A & Partnerships":  { "main": [[{ "node": "Combine & Normalize All Signals", "type": "main", "index": 0 }]] },
+    "API: Get News & Press":        { "main": [[{ "node": "Combine & Normalize All Signals", "type": "main", "index": 0 }]] },
+    "Combine & Normalize All Signals": {
+      "main": [[{ "node": "Split: One Signal at a Time", "type": "main", "index": 0 }]]
+    },
+    "Split: One Signal at a Time": {
+      "main": [[{ "node": "Check: Signal Already in Sheet?", "type": "main", "index": 0 }]]
+    },
+    "Check: Signal Already in Sheet?": {
+      "main": [[{ "node": "Is New Signal?", "type": "main", "index": 0 }]]
+    },
+    "Is New Signal?": {
+      "main": [
+        [{ "node": "AI: Classify & Summarize Signal", "type": "main", "index": 0 }],
+        [{ "node": "Skip: Already Processed",         "type": "main", "index": 0 }]
+      ]
+    },
+    "AI: Classify & Summarize Signal": {
+      "main": [[{ "node": "Build Final Signal Row", "type": "main", "index": 0 }]]
+    },
+    "Build Final Signal Row": {
+      "main": [[{ "node": "Is Important? (score >= 60)", "type": "main", "index": 0 }]]
+    },
+    "Is Important? (score >= 60)": {
+      "main": [
+        [{ "node": "Send Slack Alert", "type": "main", "index": 0 }],
+        [{ "node": "Append to Signals Sheet (Not Alerted)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Slack Alert": {
+      "main": [[{ "node": "Push to Replit App", "type": "main", "index": 0 }]]
+    },
+    "Push to Replit App": {
+      "main": [[{ "node": "Append to Signals Sheet (Alerted)", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "intelligence" },
+    { "name": "google-sheets" },
+    { "name": "all-in-one" }
+  ]
+}

@@ -1,179 +1,229 @@
 {
-  "name": "Sub-Agent: Funding & Financial News",
+  "name": "03 - Sub-Agent: Funding & Financial",
   "nodes": [
     {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60001",
+      "name": "Webhook: Funding Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 360],
+      "webhookId": "funding-financial-agent",
       "parameters": {
         "httpMethod": "POST",
         "path": "funding-financial-agent",
         "responseMode": "lastNode",
         "options": {}
-      },
-      "id": "webhook-input",
-      "name": "Webhook Input",
-      "type": "n8n-nodes-base.webhook",
-      "typeVersion": 1,
-      "position": [240, 300]
+      }
     },
     {
-      "parameters": {
-        "jsCode": "const body = $input.first().json;\nconst company = body.company;\nif (!company) throw new Error('Missing company in request body');\nreturn [{ json: { company, run_id: body.run_id, cache_key: `funding::${company.domain}::${new Date().toISOString().slice(0, 10)}` } }];"
-      },
-      "id": "validate-input",
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60002",
       "name": "Validate Input",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [460, 300]
+      "position": [420, 360],
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst company = body.company;\nif (!company) throw new Error('Missing company');\nreturn [{ json: { company, run_id: body.run_id || 'manual' } }];"
+      }
     },
     {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60003",
+      "name": "Explorium: Get Funding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [640, 360],
       "parameters": {
+        "method": "POST",
         "url": "https://api.explorium.ai/v1/companies/funding",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            { "name": "company_domain", "value": "={{ $json.company.domain }}" },
-            { "name": "lookback_days", "value": "180" },
-            { "name": "include_rounds", "value": "true" },
-            { "name": "include_investors", "value": "true" }
-          ]
-        },
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ company_domain: $json.company.domain, lookback_days: 180, include_rounds: true, include_investors: true }) }}",
         "options": { "timeout": 20000 }
       },
-      "id": "explorium-funding",
-      "name": "Explorium API: Funding",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [680, 300],
       "credentials": {
-        "httpHeaderAuth": { "id": "explorium-api-credentials", "name": "Explorium API Key" }
+        "httpHeaderAuth": { "id": "2", "name": "Explorium API Key" }
       }
     },
     {
-      "parameters": {
-        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst rounds = raw.data?.funding_rounds || raw.funding_rounds || [];\n\nreturn rounds.map(round => {\n  const uniqueKey = `${company.domain}::funding::${round.round_id || round.date}::${round.amount}`;\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n  \n  return {\n    json: {\n      company_id: company.id,\n      signal_type: 'funding',\n      source: 'explorium',\n      source_url: round.announcement_url || null,\n      signal_hash: hash,\n      raw_data: round,\n      normalized_data: {\n        round_type: round.round_type || round.series,\n        amount_usd: round.amount_usd || round.amount,\n        currency: round.currency || 'USD',\n        announced_date: round.announced_date || round.date,\n        investors: round.investors || [],\n        lead_investor: round.lead_investor || null,\n        valuation_usd: round.valuation_usd || null,\n        total_raised_usd: round.total_raised || null\n      },\n      event_date: round.announced_date ? round.announced_date.slice(0, 10) : null\n    }\n  };\n});"
-      },
-      "id": "normalize-funding",
-      "name": "Normalize Funding Data",
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60004",
+      "name": "Normalize Funding",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [900, 300]
-    },
-    {
+      "position": [860, 360],
       "parameters": {
-        "operation": "upsert",
-        "table": "signals",
-        "matchingColumns": ["signal_hash"]
-      },
-      "id": "upsert-signal",
-      "name": "Upsert Signal",
-      "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
-      "position": [1120, 300],
-      "credentials": {
-        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst rounds = raw.data?.funding_rounds || raw.funding_rounds || [];\nreturn rounds.map(r => {\n  const key  = `${company.domain}::funding::${r.round_id||r.date}::${r.amount}`;\n  const hash = Buffer.from(key).toString('base64').replace(/[^a-z0-9]/gi,'').substring(0,64).padEnd(64,'0');\n  return { json: {\n    company_id: company.id,\n    signal_type: 'funding',\n    source: 'explorium',\n    source_url: r.announcement_url || null,\n    signal_hash: hash,\n    raw_data: r,\n    normalized_data: {\n      round_type: r.round_type || r.series,\n      amount_usd: r.amount_usd || r.amount,\n      announced_date: r.announced_date || r.date,\n      investors: r.investors || [],\n      lead_investor: r.lead_investor || null,\n      valuation_usd: r.valuation_usd || null\n    },\n    event_date: (r.announced_date || r.date || '').slice(0,10) || null\n  } };\n});"
       }
     },
     {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60005",
+      "name": "Upsert Signal (Dedup)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1080, 360],
       "parameters": {
+        "operation": "upsert",
+        "tableId": "signals",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "company_id",      "fieldValue": "={{ $json.company_id }}" },
+            { "fieldId": "signal_type",     "fieldValue": "={{ $json.signal_type }}" },
+            { "fieldId": "source",          "fieldValue": "={{ $json.source }}" },
+            { "fieldId": "source_url",      "fieldValue": "={{ $json.source_url }}" },
+            { "fieldId": "signal_hash",     "fieldValue": "={{ $json.signal_hash }}" },
+            { "fieldId": "raw_data",        "fieldValue": "={{ JSON.stringify($json.raw_data) }}" },
+            { "fieldId": "normalized_data", "fieldValue": "={{ JSON.stringify($json.normalized_data) }}" },
+            { "fieldId": "event_date",      "fieldValue": "={{ $json.event_date }}" }
+          ]
+        },
+        "matchingColumns": ["signal_hash"]
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60006",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 360],
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "id": "chk", "leftValue": "={{ $json.is_processed }}", "rightValue": false, "operator": { "type": "boolean", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60007",
+      "name": "AI: Classify Funding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1520, 240],
+      "parameters": {
+        "method": "POST",
         "url": "https://api.openai.com/v1/chat/completions",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.2,\n  \"max_tokens\": 500,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a financial intelligence analyst. Analyze the funding event and return JSON:\\n{\\n  \\\"event_type\\\": \\\"funding_round\\\" | \\\"ipo\\\" | \\\"debt_financing\\\",\\n  \\\"event_subtype\\\": string (e.g. \\\"series_a\\\", \\\"series_b\\\", \\\"seed\\\"),\\n  \\\"title\\\": string,\\n  \\\"summary\\\": string (2-3 sentences: amount, investors, strategic implications),\\n  \\\"importance_score\\\": integer 0-100 (>$100M=90, $50-100M=80, $10-50M=70, <$10M=55),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"tags\\\": array of strings\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\n\\nFunding Signal:\\n{{ JSON.stringify($json.normalized_data, null, 2) }}\"\n    }\n  ]\n}",
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ model: 'gpt-4o-mini', temperature: 0.2, max_tokens: 500, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'You classify funding events. Return ONLY valid JSON: {\"event_type\":\"funding_round|ipo|debt_financing\",\"event_subtype\":\"series_a|series_b|seed|ipo\",\"title\":\"headline\",\"summary\":\"2-3 sentences with strategic implications\",\"importance_score\":82,\"confidence_score\":95,\"tags\":[\"funding\",\"series-b\"]}. Importance: IPO=92-100, >$100M=88-95, $50-100M=78-88, $10-50M=68-78, <$10M=52-65.' }, { role: 'user', content: 'Company: ' + $('Validate Input').item.json.company.name + '\\n\\nFunding Signal:\\n' + JSON.stringify($json.normalized_data, null, 2) } ] }) }}"
+        ,
         "options": { "timeout": 15000 }
       },
-      "id": "ai-classify-funding",
-      "name": "AI: Classify Funding Event",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [1340, 300],
       "credentials": {
-        "httpHeaderAuth": { "id": "openai-credentials", "name": "OpenAI API Key" }
+        "httpHeaderAuth": { "id": "3", "name": "OpenAI API Key" }
       }
     },
     {
-      "parameters": {
-        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{\n  json: {\n    signal_id: signal.id, company_id: company.id,\n    event_type: ai.event_type, event_subtype: ai.event_subtype,\n    title: ai.title, summary: ai.summary,\n    importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n    event_date: signal.event_date,\n    new_value: signal.normalized_data,\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: ai.tags || []\n  }\n}];"
-      },
-      "id": "build-event",
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60008",
       "name": "Build Event",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [1560, 300]
-    },
-    {
+      "position": [1740, 240],
       "parameters": {
-        "operation": "insert",
-        "table": "events"
-      },
-      "id": "insert-event",
-      "name": "Insert Event",
-      "type": "n8n-nodes-base.supabase",
-      "typeVersion": 1,
-      "position": [1780, 300],
-      "credentials": {
-        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal (Dedup)').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{ json: {\n  signal_id: signal.id, company_id: company.id,\n  event_type: ai.event_type, event_subtype: ai.event_subtype,\n  title: ai.title, summary: ai.summary,\n  importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n  event_date: signal.event_date,\n  new_value: JSON.stringify(signal.normalized_data),\n  source_urls: JSON.stringify(signal.source_url ? [signal.source_url] : []),\n  tags: JSON.stringify(ai.tags || []),\n  metadata: JSON.stringify({ run_id: $('Validate Input').item.json.run_id })\n} }];"
       }
     },
     {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f60009",
+      "name": "Insert Event",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1960, 240],
       "parameters": {
-        "conditions": {
-          "conditions": [{ "leftValue": "={{ $json.importance_score }}", "rightValue": 60, "operator": { "type": "number", "operation": "gte" } }]
-        }
-      },
-      "id": "importance-check",
-      "name": "Alert Threshold?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [2000, 300]
-    },
-    {
-      "parameters": {
-        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
-        "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
-            { "name": "event", "value": "={{ $json }}" },
-            { "name": "company", "value": "={{ $('Validate Input').item.json.company }}" }
+        "operation": "insert",
+        "tableId": "events",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "signal_id",        "fieldValue": "={{ $json.signal_id }}" },
+            { "fieldId": "company_id",       "fieldValue": "={{ $json.company_id }}" },
+            { "fieldId": "event_type",       "fieldValue": "={{ $json.event_type }}" },
+            { "fieldId": "event_subtype",    "fieldValue": "={{ $json.event_subtype }}" },
+            { "fieldId": "title",            "fieldValue": "={{ $json.title }}" },
+            { "fieldId": "summary",          "fieldValue": "={{ $json.summary }}" },
+            { "fieldId": "importance_score", "fieldValue": "={{ $json.importance_score }}" },
+            { "fieldId": "confidence_score", "fieldValue": "={{ $json.confidence_score }}" },
+            { "fieldId": "event_date",       "fieldValue": "={{ $json.event_date }}" },
+            { "fieldId": "new_value",        "fieldValue": "={{ $json.new_value }}" },
+            { "fieldId": "source_urls",      "fieldValue": "={{ $json.source_urls }}" },
+            { "fieldId": "tags",             "fieldValue": "={{ $json.tags }}" },
+            { "fieldId": "metadata",         "fieldValue": "={{ $json.metadata }}" }
           ]
         }
       },
-      "id": "trigger-alert",
-      "name": "Trigger Alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.1,
-      "position": [2220, 200]
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
     },
     {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f6000a",
+      "name": "High Importance? (>=60)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2180, 240],
       "parameters": {
-        "jsCode": "return [{ json: { workflow: 'funding-financial', status: 'ok' } }];"
-      },
-      "id": "respond",
+        "conditions": {
+          "conditions": [{ "id": "chk", "leftValue": "={{ $json.importance_score }}", "rightValue": 60, "operator": { "type": "number", "operation": "gte" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f6000b",
+      "name": "Call Alert Dispatcher",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2400, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $vars.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={{ JSON.stringify({ event: $json, company: $('Validate Input').item.json.company }) }}",
+        "options": { "timeout": 15000 }
+      }
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-c3d4e5f6000c",
       "name": "Respond to Master",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1,
-      "position": [2440, 300]
+      "position": [2620, 360],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"workflow\": \"funding-financial\", \"status\": \"ok\" }"
+      }
     }
   ],
   "connections": {
-    "Webhook Input": { "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]] },
-    "Validate Input": { "main": [[{ "node": "Explorium API: Funding", "type": "main", "index": 0 }]] },
-    "Explorium API: Funding": { "main": [[{ "node": "Normalize Funding Data", "type": "main", "index": 0 }]] },
-    "Normalize Funding Data": { "main": [[{ "node": "Upsert Signal", "type": "main", "index": 0 }]] },
-    "Upsert Signal": { "main": [[{ "node": "AI: Classify Funding Event", "type": "main", "index": 0 }]] },
-    "AI: Classify Funding Event": { "main": [[{ "node": "Build Event", "type": "main", "index": 0 }]] },
-    "Build Event": { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
-    "Insert Event": { "main": [[{ "node": "Alert Threshold?", "type": "main", "index": 0 }]] },
-    "Alert Threshold?": {
+    "Webhook: Funding Input":  { "main": [[{ "node": "Validate Input",       "type": "main", "index": 0 }]] },
+    "Validate Input":          { "main": [[{ "node": "Explorium: Get Funding","type": "main", "index": 0 }]] },
+    "Explorium: Get Funding":  { "main": [[{ "node": "Normalize Funding",    "type": "main", "index": 0 }]] },
+    "Normalize Funding":       { "main": [[{ "node": "Upsert Signal (Dedup)","type": "main", "index": 0 }]] },
+    "Upsert Signal (Dedup)":   { "main": [[{ "node": "Already Processed?",   "type": "main", "index": 0 }]] },
+    "Already Processed?": {
       "main": [
-        [{ "node": "Trigger Alert", "type": "main", "index": 0 }],
-        [{ "node": "Respond to Master", "type": "main", "index": 0 }]
+        [{ "node": "AI: Classify Funding", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master",    "type": "main", "index": 0 }]
       ]
     },
-    "Trigger Alert": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
+    "AI: Classify Funding":    { "main": [[{ "node": "Build Event",   "type": "main", "index": 0 }]] },
+    "Build Event":             { "main": [[{ "node": "Insert Event",  "type": "main", "index": 0 }]] },
+    "Insert Event":            { "main": [[{ "node": "High Importance? (>=60)", "type": "main", "index": 0 }]] },
+    "High Importance? (>=60)": {
+      "main": [
+        [{ "node": "Call Alert Dispatcher", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master",     "type": "main", "index": 0 }]
+      ]
+    },
+    "Call Alert Dispatcher": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
   },
-  "settings": { "executionOrder": "v1" },
-  "tags": ["intelligence", "sub-agent", "funding"]
+  "pinData": {},
+  "settings": { "executionOrder": "v1", "saveManualExecutions": true },
+  "staticData": null,
+  "tags": [{ "name": "intelligence" }, { "name": "sub-agent" }, { "name": "funding" }]
 }
