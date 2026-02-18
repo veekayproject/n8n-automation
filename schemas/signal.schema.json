@@ -1,0 +1,122 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "signal.schema.json",
+  "title": "Signal",
+  "description": "Raw signal data received from Explorium or other data sources",
+  "type": "object",
+  "required": ["company_id", "signal_type", "source", "signal_hash", "raw_data"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "company_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Foreign key to companies table"
+    },
+    "signal_type": {
+      "type": "string",
+      "enum": [
+        "leadership_change",
+        "funding",
+        "acquisition",
+        "merger",
+        "partnership",
+        "press_release",
+        "sec_filing",
+        "linkedin_post",
+        "product_launch",
+        "layoff",
+        "expansion",
+        "other"
+      ],
+      "description": "Category of the intelligence signal"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["explorium", "linkedin", "sec_edgar", "google_news", "company_website", "manual"],
+      "description": "Where this signal was collected from"
+    },
+    "source_url": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "Direct URL to the source content"
+    },
+    "signal_hash": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "description": "SHA-256 hex of (company_id + signal_type + unique_key). Used for deduplication."
+    },
+    "raw_data": {
+      "type": "object",
+      "description": "Complete raw API response payload, stored as-is",
+      "additionalProperties": true
+    },
+    "normalized_data": {
+      "type": ["object", "null"],
+      "description": "Cleaned and normalized version of raw_data",
+      "additionalProperties": true
+    },
+    "event_date": {
+      "type": ["string", "null"],
+      "format": "date",
+      "description": "The date the underlying event actually occurred"
+    },
+    "is_processed": {
+      "type": "boolean",
+      "default": false,
+      "description": "True once this signal has been processed into an Event"
+    },
+    "is_alerted": {
+      "type": "boolean",
+      "default": false,
+      "description": "True once an Alert has been sent for this signal"
+    },
+    "processing_error": {
+      "type": ["string", "null"],
+      "description": "Error message if processing failed"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "id": "aaa11111-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "company_id": "3f7a1b2c-4d5e-6f7a-8b9c-0d1e2f3a4b5c",
+      "signal_type": "leadership_change",
+      "source": "explorium",
+      "source_url": "https://www.linkedin.com/in/john-doe",
+      "signal_hash": "a3f1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1",
+      "raw_data": {
+        "explorium_signal_id": "sig_9876543",
+        "person_name": "John Doe",
+        "new_title": "Chief Revenue Officer",
+        "company_name": "Acme Corporation",
+        "start_date": "2026-02-01",
+        "linkedin_url": "https://www.linkedin.com/in/john-doe",
+        "confidence": 0.95
+      },
+      "normalized_data": {
+        "person_name": "John Doe",
+        "new_title": "Chief Revenue Officer",
+        "new_title_normalized": "CRO",
+        "start_date": "2026-02-01"
+      },
+      "event_date": "2026-02-01",
+      "is_processed": false,
+      "is_alerted": false,
+      "processing_error": null,
+      "created_at": "2026-02-18T09:00:00Z",
+      "updated_at": "2026-02-18T09:00:00Z"
+    }
+  ]
+}

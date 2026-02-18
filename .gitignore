@@ -1,0 +1,22 @@
+# Environment variables - NEVER commit these
+.env
+*.env
+!*.example.env
+!*.env.example
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Node (if any scripts added later)
+node_modules/

@@ -1,0 +1,170 @@
+{
+  "name": "Sub-Agent: LinkedIn Leadership Activity",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "linkedin-leadership-agent",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook-input",
+      "name": "Webhook Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nreturn [{ json: { company: body.company, run_id: body.run_id } }];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.explorium.ai/v1/companies/linkedin_activity",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "company_domain", "value": "={{ $json.company.domain }}" },
+            { "name": "target_roles", "value": "CEO,CRO,CFO,COO,CTO,CMO,President,SVP Sales,VP Sales,SVP Revenue" },
+            { "name": "lookback_days", "value": "14" },
+            { "name": "include_post_content", "value": "true" },
+            { "name": "max_posts_per_person", "value": "5" }
+          ]
+        },
+        "options": { "timeout": 20000 }
+      },
+      "id": "explorium-linkedin",
+      "name": "Explorium API: LinkedIn Activity",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "explorium-api-credentials", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst posts = raw.data?.posts || raw.posts || [];\n\n// Priority: C-suite posts first\nconst cSuiteTitles = ['ceo', 'cro', 'cfo', 'coo', 'cto', 'cmo', 'president', 'chief'];\nconst sorted = posts.sort((a, b) => {\n  const aIsCsuite = cSuiteTitles.some(t => (a.author_title || '').toLowerCase().includes(t));\n  const bIsCsuite = cSuiteTitles.some(t => (b.author_title || '').toLowerCase().includes(t));\n  if (aIsCsuite && !bIsCsuite) return -1;\n  if (!aIsCsuite && bIsCsuite) return 1;\n  return (b.engagement_score || 0) - (a.engagement_score || 0);\n});\n\n// Limit to top 10 posts to control AI costs\nconst topPosts = sorted.slice(0, 10);\n\nreturn topPosts.map(post => {\n  const uniqueKey = `${company.domain}::linkedin::${post.post_id || post.url}`;\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n  \n  return {\n    json: {\n      company_id: company.id,\n      signal_type: 'linkedin_post',\n      source: 'explorium',\n      source_url: post.url || post.post_url || null,\n      signal_hash: hash,\n      raw_data: post,\n      normalized_data: {\n        author_name: post.author_name,\n        author_title: post.author_title,\n        post_content: (post.content || post.text || '').slice(0, 2000),\n        published_date: post.published_date || post.date,\n        likes: post.likes || 0,\n        comments: post.comments || 0,\n        shares: post.shares || 0,\n        engagement_score: post.engagement_score || 0,\n        is_company_page: post.is_company_page || false\n      },\n      event_date: post.published_date ? post.published_date.slice(0, 10) : null\n    }\n  };\n});"
+      },
+      "id": "normalize-linkedin",
+      "name": "Normalize LinkedIn Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "table": "signals",
+        "matchingColumns": ["signal_hash"]
+      },
+      "id": "upsert-signal",
+      "name": "Upsert Signal",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.3,\n  \"max_tokens\": 500,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a B2B sales intelligence analyst monitoring LinkedIn executive activity for buying signals. Analyze this LinkedIn post and return JSON:\\n{\\n  \\\"event_type\\\": \\\"linkedin_post\\\",\\n  \\\"event_subtype\\\": string (e.g. \\\"strategic_priority_signal\\\", \\\"thought_leadership\\\", \\\"product_announcement\\\", \\\"hiring_signal\\\", \\\"pain_point_signal\\\", \\\"achievement\\\"),\\n  \\\"title\\\": string,\\n  \\\"summary\\\": string (2 sentences: what the exec is signaling + why it matters for sales),\\n  \\\"buying_signals\\\": array of strings (max 3 specific buying or intent signals detected),\\n  \\\"strategic_topics\\\": array of strings,\\n  \\\"importance_score\\\": integer 0-100 (strategic priority/pain point signal = 70+, general thought leadership = 40-65, personal milestone = 10-39),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"tags\\\": array of strings\\n}\\n\\nOnly flag as important if the post reveals a strategic initiative, budget priority, pain point, or organizational change.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\nAuthor: {{ $json.normalized_data.author_name }} - {{ $json.normalized_data.author_title }}\\n\\nPost Content:\\n{{ $json.normalized_data.post_content }}\"\n    }\n  ]\n}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ai-classify",
+      "name": "AI: Analyze LinkedIn Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "openai-credentials", "name": "OpenAI API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{\n  json: {\n    signal_id: signal.id, company_id: company.id,\n    event_type: ai.event_type, event_subtype: ai.event_subtype,\n    title: ai.title, summary: ai.summary,\n    importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n    event_date: signal.event_date,\n    entity_name: signal.normalized_data?.author_name,\n    entity_role: signal.normalized_data?.author_title,\n    new_value: { \n      ...signal.normalized_data,\n      buying_signals: ai.buying_signals,\n      strategic_topics: ai.strategic_topics\n    },\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: ai.tags || []\n  }\n}];"
+      },
+      "id": "build-event",
+      "name": "Build Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": { "operation": "insert", "table": "events" },
+      "id": "insert-event",
+      "name": "Insert Event",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "credentials": { "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" } }
+    },
+    {
+      "parameters": {
+        "conditions": { "conditions": [{ "leftValue": "={{ $json.importance_score }}", "rightValue": 65, "operator": { "type": "number", "operation": "gte" } }] }
+      },
+      "id": "importance-check",
+      "name": "Alert Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "event", "value": "={{ $json }}" },
+            { "name": "company", "value": "={{ $('Validate Input').item.json.company }}" }
+          ]
+        }
+      },
+      "id": "trigger-alert",
+      "name": "Trigger Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": { "jsCode": "return [{ json: { workflow: 'linkedin-leadership', status: 'ok' } }];" },
+      "id": "respond",
+      "name": "Respond to Master",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2440, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Input": { "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]] },
+    "Validate Input": { "main": [[{ "node": "Explorium API: LinkedIn Activity", "type": "main", "index": 0 }]] },
+    "Explorium API: LinkedIn Activity": { "main": [[{ "node": "Normalize LinkedIn Data", "type": "main", "index": 0 }]] },
+    "Normalize LinkedIn Data": { "main": [[{ "node": "Upsert Signal", "type": "main", "index": 0 }]] },
+    "Upsert Signal": { "main": [[{ "node": "AI: Analyze LinkedIn Post", "type": "main", "index": 0 }]] },
+    "AI: Analyze LinkedIn Post": { "main": [[{ "node": "Build Event", "type": "main", "index": 0 }]] },
+    "Build Event": { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
+    "Insert Event": { "main": [[{ "node": "Alert Threshold?", "type": "main", "index": 0 }]] },
+    "Alert Threshold?": {
+      "main": [
+        [{ "node": "Trigger Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger Alert": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["intelligence", "sub-agent", "linkedin"]
+}

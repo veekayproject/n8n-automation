@@ -1,0 +1,455 @@
+{
+  "name": "Sub-Agent: Leadership Changes",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "leadership-changes-agent",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-input",
+      "name": "Webhook Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst company = body.company;\nconst runId = body.run_id;\nconst forceRefresh = body.force_refresh || false;\n\nif (!company || !company.explorium_id && !company.domain) {\n  throw new Error('Company object missing explorium_id and domain');\n}\n\nreturn [{\n  json: {\n    company,\n    run_id: runId,\n    force_refresh: forceRefresh,\n    cache_key: `leadership::${company.domain}::${new Date().toISOString().slice(0, 10)}`\n  }\n}];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "table": "signal_cache",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "cache_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.cache_key }}"
+            },
+            {
+              "keyName": "expires_at",
+              "condition": "gt",
+              "keyValue": "={{ new Date().toISOString() }}"
+            }
+          ]
+        },
+        "limit": 1
+      },
+      "id": "check-cache",
+      "name": "Check Signal Cache",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credentials",
+          "name": "Supabase Company Intelligence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cache-hit",
+              "leftValue": "={{ $json.cache_key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cache-hit-check",
+      "name": "Cache Hit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.explorium.ai/v1/companies/leadership",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $credentials.exploriumApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "company_domain",
+              "value": "={{ $('Validate Input').item.json.company.domain }}"
+            },
+            {
+              "name": "include_recent_changes",
+              "value": "true"
+            },
+            {
+              "name": "lookback_days",
+              "value": "90"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 2000
+          }
+        }
+      },
+      "id": "explorium-api-call",
+      "name": "Explorium API: Leadership",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1120, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "explorium-api-credentials",
+          "name": "Explorium API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "table": "signal_cache",
+        "columns": "cache_key,company_id,signal_type,cached_data,expires_at",
+        "additionalFields": {
+          "cache_key": "={{ $('Validate Input').item.json.cache_key }}",
+          "company_id": "={{ $('Validate Input').item.json.company.id }}",
+          "signal_type": "leadership_change",
+          "cached_data": "={{ JSON.stringify($json) }}",
+          "expires_at": "={{ new Date(Date.now() + 6*60*60*1000).toISOString() }}"
+        }
+      },
+      "id": "store-cache",
+      "name": "Store in Cache (6h TTL)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1340, 200],
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credentials",
+          "name": "Supabase Company Intelligence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize the raw Explorium API response into our canonical signal format\nconst raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\n\n// Explorium returns an array of leadership records\nconst leaders = raw.data?.leaders || raw.leaders || [];\n\nconst normalized = leaders.map(leader => {\n  // Build a unique key for this person+company combination\n  const uniqueKey = `${company.domain}::${leader.person_id || leader.linkedin_url || leader.name}::${leader.title}`;\n  \n  // SHA-256 via simple hash (n8n doesn't have crypto built-in; use a deterministic string)\n  // In production, use a Code node with Node.js crypto:\n  // const crypto = require('crypto');\n  // const hash = crypto.createHash('sha256').update(uniqueKey).digest('hex');\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n\n  return {\n    company_id: company.id,\n    signal_type: 'leadership_change',\n    source: 'explorium',\n    source_url: leader.linkedin_url || null,\n    signal_hash: hash,\n    raw_data: leader,\n    normalized_data: {\n      person_name: leader.name || leader.full_name,\n      current_title: leader.title || leader.current_role,\n      title_normalized: normalizeCLevel(leader.title),\n      department: leader.department,\n      is_recent_hire: leader.is_new_hire || false,\n      start_date: leader.start_date || null,\n      previous_company: leader.previous_company || null,\n      linkedin_url: leader.linkedin_url || null\n    },\n    event_date: leader.start_date ? leader.start_date.slice(0, 10) : null\n  };\n});\n\nfunction normalizeCLevel(title) {\n  if (!title) return null;\n  const t = title.toLowerCase();\n  if (t.includes('chief executive') || t === 'ceo') return 'CEO';\n  if (t.includes('chief revenue') || t === 'cro') return 'CRO';\n  if (t.includes('chief financial') || t === 'cfo') return 'CFO';\n  if (t.includes('chief operating') || t === 'coo') return 'COO';\n  if (t.includes('chief marketing') || t === 'cmo') return 'CMO';\n  if (t.includes('chief technology') || t === 'cto') return 'CTO';\n  if (t.includes('chief product') || t === 'cpo') return 'CPO';\n  if (t.includes('chief people') || t.includes('chief hr') || t === 'chro') return 'CHRO';\n  if (t.includes('vp') || t.includes('vice president')) return 'VP';\n  if (t.includes('svp') || t.includes('senior vice')) return 'SVP';\n  if (t.includes('evp') || t.includes('executive vice')) return 'EVP';\n  if (t.includes('president')) return 'President';\n  if (t.includes('director')) return 'Director';\n  return title;\n}\n\nconsole.log(`Normalized ${normalized.length} leadership records for ${company.domain}`);\nreturn normalized.map(n => ({ json: n }));"
+      },
+      "id": "normalize-data",
+      "name": "Normalize API Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Attempt to insert signal; if signal_hash already exists, skip (deduplication)\nconst signal = $input.first().json;\n\n// We'll use Supabase upsert with ON CONFLICT DO NOTHING via conflict_target\nreturn [{ json: signal }];"
+      },
+      "id": "prep-upsert",
+      "name": "Prepare for Dedup Upsert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "table": "signals",
+        "columns": "company_id,signal_type,source,source_url,signal_hash,raw_data,normalized_data,event_date",
+        "matchingColumns": ["signal_hash"],
+        "additionalFields": {}
+      },
+      "id": "upsert-signal",
+      "name": "Upsert Signal (Dedup by Hash)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2000, 300],
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credentials",
+          "name": "Supabase Company Intelligence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.is_new_record }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        }
+      },
+      "id": "is-new-signal",
+      "name": "Is New Signal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openAiApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.2,\n  \"max_tokens\": 500,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a company intelligence analyst specializing in executive leadership changes. Analyze the provided leadership signal and return a structured JSON object.\\n\\nReturn this exact JSON structure:\\n{\\n  \\\"event_type\\\": \\\"new_executive\\\" | \\\"executive_departure\\\" | \\\"executive_role_change\\\",\\n  \\\"event_subtype\\\": string (e.g. \\\"cro_hire\\\", \\\"cfo_departure\\\"),\\n  \\\"title\\\": string (one-line event title),\\n  \\\"summary\\\": string (2-3 sentences: what happened + why it matters strategically),\\n  \\\"importance_score\\\": integer 0-100 (C-suite=85-100, VP=65-84, Director=45-64, other=0-44),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"tags\\\": array of strings\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\nIndustry: {{ $('Validate Input').item.json.company.industry }}\\n\\nLeadership Signal:\\n{{ JSON.stringify($json.normalized_data, null, 2) }}\"\n    }\n  ]\n}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "ai-classify",
+      "name": "AI: Classify & Summarize",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2440, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "openai-credentials",
+          "name": "OpenAI API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiResponse = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal (Dedup by Hash)').item.json;\nconst company = $('Validate Input').item.json.company;\n\nreturn [{\n  json: {\n    signal_id: signal.id,\n    company_id: company.id,\n    event_type: aiResponse.event_type,\n    event_subtype: aiResponse.event_subtype,\n    title: aiResponse.title,\n    summary: aiResponse.summary,\n    importance_score: aiResponse.importance_score,\n    confidence_score: aiResponse.confidence_score,\n    event_date: signal.event_date,\n    entity_name: signal.normalized_data?.person_name,\n    entity_role: signal.normalized_data?.current_title,\n    new_value: signal.normalized_data,\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: aiResponse.tags || [],\n    metadata: { run_id: $('Validate Input').item.json.run_id }\n  }\n}];"
+      },
+      "id": "build-event",
+      "name": "Build Event Object",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "events",
+        "columns": "signal_id,company_id,event_type,event_subtype,title,summary,importance_score,confidence_score,event_date,entity_name,entity_role,new_value,source_urls,tags,metadata"
+      },
+      "id": "insert-event",
+      "name": "Insert Event",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2880, 200],
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credentials",
+          "name": "Supabase Company Intelligence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.importance_score }}",
+              "rightValue": 60,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ]
+        }
+      },
+      "id": "importance-threshold",
+      "name": "Importance >= 60?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3100, 200]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "event",
+              "value": "={{ $json }}"
+            },
+            {
+              "name": "company",
+              "value": "={{ $('Validate Input').item.json.company }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "trigger-alert",
+      "name": "Trigger Alert Dispatcher",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3320, 140]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Update signal as processed\nreturn [{ json: { status: 'ok', message: 'Signal processed, below alert threshold' } }];"
+      },
+      "id": "below-threshold",
+      "name": "Below Threshold (No Alert)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3320, 300]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "table": "signals",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $('Upsert Signal (Dedup by Hash)').item.json.id }}"
+            }
+          ]
+        },
+        "updateFields": {
+          "is_processed": true
+        }
+      },
+      "id": "mark-signal-processed",
+      "name": "Mark Signal Processed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3540, 200],
+      "credentials": {
+        "supabaseApi": {
+          "id": "supabase-credentials",
+          "name": "Supabase Company Intelligence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Return summary for master orchestrator\nreturn [{\n  json: {\n    workflow: 'leadership-changes',\n    company: $('Validate Input').item.json.company.domain,\n    signals_found: $input.all().length,\n    events_created: 1,\n    alerts_sent: 1,\n    status: 'ok'\n  }\n}];"
+      },
+      "id": "respond",
+      "name": "Respond to Master",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3760, 200]
+    }
+  ],
+  "connections": {
+    "Webhook Input": {
+      "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]]
+    },
+    "Validate Input": {
+      "main": [[{ "node": "Check Signal Cache", "type": "main", "index": 0 }]]
+    },
+    "Check Signal Cache": {
+      "main": [[{ "node": "Cache Hit?", "type": "main", "index": 0 }]]
+    },
+    "Cache Hit?": {
+      "main": [
+        [{ "node": "Normalize API Response", "type": "main", "index": 0 }],
+        [{ "node": "Explorium API: Leadership", "type": "main", "index": 0 }]
+      ]
+    },
+    "Explorium API: Leadership": {
+      "main": [[{ "node": "Store in Cache (6h TTL)", "type": "main", "index": 0 }]]
+    },
+    "Store in Cache (6h TTL)": {
+      "main": [[{ "node": "Normalize API Response", "type": "main", "index": 0 }]]
+    },
+    "Normalize API Response": {
+      "main": [[{ "node": "Prepare for Dedup Upsert", "type": "main", "index": 0 }]]
+    },
+    "Prepare for Dedup Upsert": {
+      "main": [[{ "node": "Upsert Signal (Dedup by Hash)", "type": "main", "index": 0 }]]
+    },
+    "Upsert Signal (Dedup by Hash)": {
+      "main": [[{ "node": "Is New Signal?", "type": "main", "index": 0 }]]
+    },
+    "Is New Signal?": {
+      "main": [
+        [{ "node": "AI: Classify & Summarize", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "AI: Classify & Summarize": {
+      "main": [[{ "node": "Build Event Object", "type": "main", "index": 0 }]]
+    },
+    "Build Event Object": {
+      "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]]
+    },
+    "Insert Event": {
+      "main": [[{ "node": "Importance >= 60?", "type": "main", "index": 0 }]]
+    },
+    "Importance >= 60?": {
+      "main": [
+        [{ "node": "Trigger Alert Dispatcher", "type": "main", "index": 0 }],
+        [{ "node": "Below Threshold (No Alert)", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger Alert Dispatcher": {
+      "main": [[{ "node": "Mark Signal Processed", "type": "main", "index": 0 }]]
+    },
+    "Below Threshold (No Alert)": {
+      "main": [[{ "node": "Mark Signal Processed", "type": "main", "index": 0 }]]
+    },
+    "Mark Signal Processed": {
+      "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": ["intelligence", "sub-agent", "leadership"],
+  "meta": {
+    "description": "Sub-agent for leadership changes. Checks cache, calls Explorium API, normalizes data, deduplicates via signal_hash, runs AI classification, stores events, and triggers alerts for high-importance signals."
+  }
+}

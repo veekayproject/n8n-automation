@@ -1,0 +1,178 @@
+{
+  "name": "Sub-Agent: Press Releases & News",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "press-release-agent",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook-input",
+      "name": "Webhook Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nreturn [{ json: { company: body.company, run_id: body.run_id } }];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.explorium.ai/v1/companies/news",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "company_domain", "value": "={{ $json.company.domain }}" },
+            { "name": "lookback_days", "value": "30" },
+            { "name": "source_types", "value": "press_release,news_article,blog_post" },
+            { "name": "max_results", "value": "20" }
+          ]
+        },
+        "options": { "timeout": 20000 }
+      },
+      "id": "explorium-news",
+      "name": "Explorium API: News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "explorium-api-credentials", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst articles = raw.data?.articles || raw.articles || [];\n\n// Filter to only official press releases and major news\nconst filtered = articles.filter(a => \n  a.source_type === 'press_release' || \n  a.relevance_score > 0.7 ||\n  a.is_official_source\n);\n\nreturn filtered.map(article => {\n  const uniqueKey = `${company.domain}::press::${article.article_id || article.url || article.headline}`;\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n  \n  return {\n    json: {\n      company_id: company.id,\n      signal_type: 'press_release',\n      source: article.source_type === 'press_release' ? 'company_website' : 'google_news',\n      source_url: article.url || null,\n      signal_hash: hash,\n      raw_data: article,\n      normalized_data: {\n        headline: article.headline || article.title,\n        summary_excerpt: article.summary || article.excerpt || null,\n        source_name: article.source_name || article.publisher,\n        published_date: article.published_date || article.date,\n        is_official: article.is_official_source || article.source_type === 'press_release',\n        relevance_score: article.relevance_score || 0.5,\n        mentioned_topics: article.topics || article.tags || []\n      },\n      event_date: article.published_date ? article.published_date.slice(0, 10) : null\n    }\n  };\n});"
+      },
+      "id": "normalize-news",
+      "name": "Normalize News Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "table": "signals",
+        "matchingColumns": ["signal_hash"]
+      },
+      "id": "upsert-signal",
+      "name": "Upsert Signal",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.2,\n  \"max_tokens\": 600,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a corporate communications analyst. Analyze the press release/news article and return JSON:\\n{\\n  \\\"event_type\\\": \\\"press_release\\\" | \\\"product_launch\\\" | \\\"expansion\\\" | \\\"strategic_shift\\\" | \\\"other\\\",\\n  \\\"event_subtype\\\": string (concise subtype),\\n  \\\"title\\\": string,\\n  \\\"summary\\\": string (2-3 sentences focusing on business impact and what it signals strategically),\\n  \\\"importance_score\\\": integer 0-100 (product launch or strategic shift = 70+, general news = 40-60, minor update = 20-39),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"key_topics\\\": array of strings (max 5 topics),\\n  \\\"tags\\\": array of strings\\n}\\n\\nOnly flag as high importance if the content signals a material business change.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\nIndustry: {{ $('Validate Input').item.json.company.industry }}\\n\\nPress Release/News:\\n{{ JSON.stringify($json.normalized_data, null, 2) }}\"\n    }\n  ]\n}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ai-classify",
+      "name": "AI: Classify News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "openai-credentials", "name": "OpenAI API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{\n  json: {\n    signal_id: signal.id, company_id: company.id,\n    event_type: ai.event_type, event_subtype: ai.event_subtype,\n    title: ai.title, summary: ai.summary,\n    importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n    event_date: signal.event_date,\n    new_value: { ...signal.normalized_data, key_topics: ai.key_topics },\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: ai.tags || []\n  }\n}];"
+      },
+      "id": "build-event",
+      "name": "Build Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "events"
+      },
+      "id": "insert-event",
+      "name": "Insert Event",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.importance_score }}", "rightValue": 65, "operator": { "type": "number", "operation": "gte" } }]
+        }
+      },
+      "id": "importance-check",
+      "name": "Alert Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "event", "value": "={{ $json }}" },
+            { "name": "company", "value": "={{ $('Validate Input').item.json.company }}" }
+          ]
+        }
+      },
+      "id": "trigger-alert",
+      "name": "Trigger Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { workflow: 'press-releases', status: 'ok' } }];"
+      },
+      "id": "respond",
+      "name": "Respond to Master",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2440, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Input": { "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]] },
+    "Validate Input": { "main": [[{ "node": "Explorium API: News", "type": "main", "index": 0 }]] },
+    "Explorium API: News": { "main": [[{ "node": "Normalize News Data", "type": "main", "index": 0 }]] },
+    "Normalize News Data": { "main": [[{ "node": "Upsert Signal", "type": "main", "index": 0 }]] },
+    "Upsert Signal": { "main": [[{ "node": "AI: Classify News", "type": "main", "index": 0 }]] },
+    "AI: Classify News": { "main": [[{ "node": "Build Event", "type": "main", "index": 0 }]] },
+    "Build Event": { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
+    "Insert Event": { "main": [[{ "node": "Alert Threshold?", "type": "main", "index": 0 }]] },
+    "Alert Threshold?": {
+      "main": [
+        [{ "node": "Trigger Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger Alert": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["intelligence", "sub-agent", "press", "news"]
+}

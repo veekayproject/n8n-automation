@@ -1,0 +1,177 @@
+{
+  "name": "Sub-Agent: Partnerships & Acquisitions",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "partnerships-acquisitions-agent",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook-input",
+      "name": "Webhook Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nreturn [{ json: { company: body.company, run_id: body.run_id } }];"
+      },
+      "id": "validate-input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.explorium.ai/v1/companies/ma_activity",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "company_domain", "value": "={{ $json.company.domain }}" },
+            { "name": "lookback_days", "value": "365" },
+            { "name": "include_type", "value": "acquisition,merger,partnership,joint_venture,strategic_alliance" }
+          ]
+        },
+        "options": { "timeout": 20000 }
+      },
+      "id": "explorium-ma",
+      "name": "Explorium API: M&A Activity",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [680, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "explorium-api-credentials", "name": "Explorium API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst company = $('Validate Input').item.json.company;\nconst deals = raw.data?.deals || raw.deals || [];\n\nconst typeMap = {\n  acquisition: { event_type: 'acquisition_acquirer', base_score: 90 },\n  merger: { event_type: 'merger', base_score: 92 },\n  partnership: { event_type: 'partnership', base_score: 70 },\n  joint_venture: { event_type: 'partnership', base_score: 75 },\n  strategic_alliance: { event_type: 'partnership', base_score: 65 }\n};\n\nreturn deals.map(deal => {\n  const uniqueKey = `${company.domain}::ma::${deal.deal_id || deal.target_name}::${deal.announced_date}`;\n  const hash = Buffer.from(uniqueKey).toString('base64').replace(/[^a-z0-9]/gi, '').substring(0, 64).padEnd(64, '0');\n  const mapped = typeMap[deal.deal_type?.toLowerCase()] || { event_type: 'other', base_score: 60 };\n\n  return {\n    json: {\n      company_id: company.id,\n      signal_type: deal.deal_type?.toLowerCase().includes('partner') ? 'partnership' : 'acquisition',\n      source: 'explorium',\n      source_url: deal.announcement_url || null,\n      signal_hash: hash,\n      raw_data: deal,\n      normalized_data: {\n        deal_type: deal.deal_type,\n        target_name: deal.target_name || deal.partner_name,\n        target_domain: deal.target_domain || null,\n        deal_value_usd: deal.deal_value_usd || null,\n        announced_date: deal.announced_date,\n        status: deal.status || 'announced',\n        strategic_rationale: deal.rationale || null,\n        acquirer_name: deal.acquirer_name || company.name\n      },\n      event_date: deal.announced_date ? deal.announced_date.slice(0, 10) : null,\n      _mapped_event_type: mapped.event_type,\n      _base_score: mapped.base_score\n    }\n  };\n});"
+      },
+      "id": "normalize-ma",
+      "name": "Normalize M&A Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "table": "signals",
+        "matchingColumns": ["signal_hash"]
+      },
+      "id": "upsert-signal",
+      "name": "Upsert Signal",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"temperature\": 0.2,\n  \"max_tokens\": 600,\n  \"response_format\": { \"type\": \"json_object\" },\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an M&A and strategic intelligence analyst. Analyze the deal signal and return JSON:\\n{\\n  \\\"event_type\\\": \\\"acquisition_acquirer\\\" | \\\"acquisition_target\\\" | \\\"merger\\\" | \\\"partnership\\\",\\n  \\\"event_subtype\\\": string (e.g. \\\"hostile_takeover\\\", \\\"strategic_partnership\\\", \\\"technology_acquisition\\\"),\\n  \\\"title\\\": string,\\n  \\\"summary\\\": string (2-3 sentences: parties, deal terms, strategic rationale),\\n  \\\"importance_score\\\": integer 0-100 (acquisitions=85-95, mergers=90-95, partnerships=60-80),\\n  \\\"confidence_score\\\": integer 0-100,\\n  \\\"tags\\\": array of strings\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Company: {{ $('Validate Input').item.json.company.name }}\\n\\nDeal Signal:\\n{{ JSON.stringify($json.normalized_data, null, 2) }}\"\n    }\n  ]\n}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "ai-classify",
+      "name": "AI: Classify M&A",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300],
+      "credentials": {
+        "httpHeaderAuth": { "id": "openai-credentials", "name": "OpenAI API Key" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ai = JSON.parse($input.first().json.choices[0].message.content);\nconst signal = $('Upsert Signal').item.json;\nconst company = $('Validate Input').item.json.company;\nreturn [{\n  json: {\n    signal_id: signal.id, company_id: company.id,\n    event_type: ai.event_type, event_subtype: ai.event_subtype,\n    title: ai.title, summary: ai.summary,\n    importance_score: ai.importance_score, confidence_score: ai.confidence_score,\n    event_date: signal.event_date,\n    entity_name: signal.normalized_data?.target_name,\n    new_value: signal.normalized_data,\n    source_urls: signal.source_url ? [signal.source_url] : [],\n    tags: ai.tags || []\n  }\n}];"
+      },
+      "id": "build-event",
+      "name": "Build Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "events"
+      },
+      "id": "insert-event",
+      "name": "Insert Event",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [{ "leftValue": "={{ $json.importance_score }}", "rightValue": 55, "operator": { "type": "number", "operation": "gte" } }]
+        }
+      },
+      "id": "importance-check",
+      "name": "Alert Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_BASE_URL }}/webhook/alert-dispatcher",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "event", "value": "={{ $json }}" },
+            { "name": "company", "value": "={{ $('Validate Input').item.json.company }}" }
+          ]
+        }
+      },
+      "id": "trigger-alert",
+      "name": "Trigger Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2220, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { workflow: 'partnerships-acquisitions', status: 'ok' } }];"
+      },
+      "id": "respond",
+      "name": "Respond to Master",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2440, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Input": { "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]] },
+    "Validate Input": { "main": [[{ "node": "Explorium API: M&A Activity", "type": "main", "index": 0 }]] },
+    "Explorium API: M&A Activity": { "main": [[{ "node": "Normalize M&A Data", "type": "main", "index": 0 }]] },
+    "Normalize M&A Data": { "main": [[{ "node": "Upsert Signal", "type": "main", "index": 0 }]] },
+    "Upsert Signal": { "main": [[{ "node": "AI: Classify M&A", "type": "main", "index": 0 }]] },
+    "AI: Classify M&A": { "main": [[{ "node": "Build Event", "type": "main", "index": 0 }]] },
+    "Build Event": { "main": [[{ "node": "Insert Event", "type": "main", "index": 0 }]] },
+    "Insert Event": { "main": [[{ "node": "Alert Threshold?", "type": "main", "index": 0 }]] },
+    "Alert Threshold?": {
+      "main": [
+        [{ "node": "Trigger Alert", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Master", "type": "main", "index": 0 }]
+      ]
+    },
+    "Trigger Alert": { "main": [[{ "node": "Respond to Master", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["intelligence", "sub-agent", "ma", "partnerships"]
+}

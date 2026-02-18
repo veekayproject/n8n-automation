@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "alert.schema.json",
+  "title": "Alert",
+  "description": "Outbound notification payload sent to Slack, email, Replit webhook, etc.",
+  "type": "object",
+  "required": ["event_id", "company_id", "channel", "payload"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "company_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "channel": {
+      "type": "string",
+      "enum": ["slack", "email", "replit_webhook", "webhook", "sms"],
+      "description": "Delivery channel for this alert"
+    },
+    "recipient": {
+      "type": ["string", "null"],
+      "description": "Channel ID, email address, or webhook URL"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "sent", "failed", "suppressed"],
+      "default": "pending"
+    },
+    "payload": {
+      "$ref": "#/definitions/AlertPayload"
+    },
+    "sent_at": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "error_message": {
+      "type": ["string", "null"]
+    },
+    "retry_count": {
+      "type": "integer",
+      "default": 0,
+      "minimum": 0
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "definitions": {
+    "AlertPayload": {
+      "type": "object",
+      "description": "The structured content of the alert message",
+      "required": ["company_name", "signal_type", "title", "summary", "timestamp"],
+      "properties": {
+        "company_name": {
+          "type": "string",
+          "description": "Human-readable company name"
+        },
+        "company_domain": {
+          "type": "string"
+        },
+        "signal_type": {
+          "type": "string",
+          "description": "Human-readable signal category",
+          "examples": ["Leadership Change", "Funding Round", "Acquisition", "Press Release"]
+        },
+        "event_subtype": {
+          "type": ["string", "null"]
+        },
+        "title": {
+          "type": "string",
+          "description": "One-line event title"
+        },
+        "summary": {
+          "type": "string",
+          "description": "AI-generated 2-3 sentence summary"
+        },
+        "what_changed": {
+          "type": ["string", "null"],
+          "description": "Plain-English description of what specifically changed"
+        },
+        "importance_score": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "importance_label": {
+          "type": "string",
+          "enum": ["Critical", "High", "Medium", "Low"]
+        },
+        "confidence_score": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "source_urls": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "event_date": {
+          "type": ["string", "null"],
+          "format": "date"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 timestamp when this alert was generated"
+        },
+        "entity_name": {
+          "type": ["string", "null"]
+        },
+        "entity_role": {
+          "type": ["string", "null"]
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "replit_app_url": {
+          "type": ["string", "null"],
+          "description": "Deep-link back to the Replit frontend for this company"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "id": "bbb22222-3333-4444-5555-666666666666",
+      "event_id": "fff00001-1111-2222-3333-444444444444",
+      "company_id": "3f7a1b2c-4d5e-6f7a-8b9c-0d1e2f3a4b5c",
+      "channel": "slack",
+      "recipient": "#sales-intelligence",
+      "status": "sent",
+      "payload": {
+        "company_name": "Acme Corporation",
+        "company_domain": "acme.com",
+        "signal_type": "Leadership Change",
+        "event_subtype": "cro_hire",
+        "title": "Acme Corporation hires John Doe as new CRO",
+        "summary": "Acme Corporation announced the appointment of John Doe as Chief Revenue Officer, effective February 1 2026. Doe joins from XYZ Company where he led a 3x revenue growth over 4 years. This signals Acme's intent to accelerate enterprise sales and expand into EMEA markets.",
+        "what_changed": "New CRO appointed. No previous CRO was in the tracking database.",
+        "importance_score": 85,
+        "importance_label": "High",
+        "confidence_score": 92,
+        "source_urls": ["https://www.acme.com/newsroom/john-doe-cro"],
+        "event_date": "2026-02-01",
+        "timestamp": "2026-02-18T09:05:00Z",
+        "entity_name": "John Doe",
+        "entity_role": "Chief Revenue Officer",
+        "tags": ["c-suite", "cro", "revenue", "hire"],
+        "replit_app_url": "https://acme-intelligence.replit.app/company/acme.com"
+      },
+      "sent_at": "2026-02-18T09:05:12Z",
+      "error_message": null,
+      "retry_count": 0,
+      "created_at": "2026-02-18T09:05:00Z",
+      "updated_at": "2026-02-18T09:05:12Z"
+    }
+  ]
+}

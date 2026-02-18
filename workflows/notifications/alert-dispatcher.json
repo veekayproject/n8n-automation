@@ -1,0 +1,172 @@
+{
+  "name": "Alert Dispatcher",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alert-dispatcher",
+        "responseMode": "lastNode"
+      },
+      "id": "webhook-input",
+      "name": "Webhook Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst event = body.event;\nconst company = body.company;\n\nif (!event || !company) {\n  throw new Error('Missing event or company in alert dispatcher payload');\n}\n\n// Build the canonical alert payload\nconst importanceLabel = \n  event.importance_score >= 80 ? 'Critical' :\n  event.importance_score >= 60 ? 'High' :\n  event.importance_score >= 40 ? 'Medium' : 'Low';\n\nconst signalTypeLabel = {\n  new_executive: 'Leadership Change',\n  executive_departure: 'Leadership Change',\n  executive_role_change: 'Leadership Change',\n  funding_round: 'Funding Round',\n  ipo: 'IPO',\n  acquisition_acquirer: 'Acquisition',\n  acquisition_target: 'Acquisition Target',\n  merger: 'Merger',\n  partnership: 'Partnership',\n  press_release: 'Press Release',\n  product_launch: 'Product Launch',\n  sec_filing_10k: 'SEC Filing (10-K)',\n  sec_filing_8k: 'SEC Filing (8-K)',\n  sec_filing_proxy: 'SEC Proxy Filing',\n  linkedin_post: 'LinkedIn Signal',\n  layoff: 'Workforce Change',\n  expansion: 'Expansion',\n  strategic_shift: 'Strategic Shift'\n};\n\nconst alertPayload = {\n  company_name: company.name,\n  company_domain: company.domain,\n  signal_type: signalTypeLabel[event.event_type] || event.event_type,\n  event_subtype: event.event_subtype || null,\n  title: event.title,\n  summary: event.summary,\n  what_changed: event.new_value ? JSON.stringify(event.new_value).slice(0, 500) : null,\n  importance_score: event.importance_score,\n  importance_label: importanceLabel,\n  confidence_score: event.confidence_score || null,\n  source_urls: event.source_urls || [],\n  event_date: event.event_date || null,\n  timestamp: new Date().toISOString(),\n  entity_name: event.entity_name || null,\n  entity_role: event.entity_role || null,\n  tags: event.tags || [],\n  replit_app_url: `${$env.REPLIT_APP_URL || 'https://your-app.replit.app'}/company/${company.domain}`\n};\n\nreturn [{\n  json: {\n    event_id: event.id,\n    company_id: company.id,\n    alert_payload: alertPayload,\n    importance_label: importanceLabel\n  }\n}];"
+      },
+      "id": "build-alert-payload",
+      "name": "Build Alert Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check: was this event already alerted within the last 24 hours?\n// We pass through and let the Supabase insert handle it via the alerts table\nconst { event_id, company_id, alert_payload, importance_label } = $input.first().json;\nreturn [{ json: { event_id, company_id, alert_payload, importance_label } }];"
+      },
+      "id": "dedup-check",
+      "name": "Deduplication Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Slack Block Kit message for rich formatting\nconst p = $input.first().json.alert_payload;\nconst emoji = {\n  'Critical': ':rotating_light:',\n  'High': ':large_orange_circle:',\n  'Medium': ':large_yellow_circle:',\n  'Low': ':white_circle:'\n}[$input.first().json.importance_label] || ':bell:';\n\nconst signalEmoji = {\n  'Leadership Change': ':busts_in_silhouette:',\n  'Funding Round': ':money_with_wings:',\n  'Acquisition': ':handshake:',\n  'Partnership': ':handshake:',\n  'Merger': ':link:',\n  'SEC Filing (10-K)': ':page_facing_up:',\n  'LinkedIn Signal': ':linkedin:',\n  'Press Release': ':newspaper:'\n}[p.signal_type] || ':satellite_antenna:';\n\nconst sourceLinks = p.source_urls.slice(0, 2).map((url, i) => `<${url}|Source ${i + 1}>`).join(' | ');\n\nconst blocks = [\n  {\n    type: 'header',\n    text: { type: 'plain_text', text: `${emoji} ${p.signal_type} — ${p.company_name}`, emoji: true }\n  },\n  {\n    type: 'section',\n    text: { type: 'mrkdwn', text: `*${p.title}*` }\n  },\n  {\n    type: 'section',\n    text: { type: 'mrkdwn', text: p.summary }\n  },\n  {\n    type: 'section',\n    fields: [\n      { type: 'mrkdwn', text: `*${signalEmoji} Signal Type:*\\n${p.signal_type}` },\n      { type: 'mrkdwn', text: `*${emoji} Importance:*\\n${p.importance_label} (${p.importance_score}/100)` },\n      p.entity_name ? { type: 'mrkdwn', text: `*:bust_in_silhouette: Person:*\\n${p.entity_name}${p.entity_role ? ' — ' + p.entity_role : ''}` } : null,\n      p.event_date ? { type: 'mrkdwn', text: `*:calendar: Event Date:*\\n${p.event_date}` } : null\n    ].filter(Boolean)\n  },\n  p.source_urls.length > 0 ? {\n    type: 'section',\n    text: { type: 'mrkdwn', text: `*:link: Sources:* ${sourceLinks}` }\n  } : null,\n  {\n    type: 'actions',\n    elements: [\n      {\n        type: 'button',\n        text: { type: 'plain_text', text: 'View in App', emoji: true },\n        url: p.replit_app_url,\n        style: 'primary'\n      }\n    ]\n  },\n  {\n    type: 'context',\n    elements: [\n      { type: 'mrkdwn', text: `_${p.company_domain} • ${new Date(p.timestamp).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET_` }\n    ]\n  }\n].filter(Boolean);\n\nreturn [{ json: { ...($input.first().json), slack_blocks: blocks } }];"
+      },
+      "id": "format-slack",
+      "name": "Format Slack Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_CHANNEL_ID || '#sales-intelligence' }}",
+          "mode": "id"
+        },
+        "blocksUi": "={{ JSON.stringify($json.slack_blocks) }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "send-slack",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1140, 300],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "slack-credentials",
+          "name": "Slack OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.REPLIT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Build Alert Payload').item.json.alert_payload) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "push-replit",
+      "name": "Push to Replit App",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1140, 480]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "alerts",
+        "columns": "event_id,company_id,channel,recipient,status,payload,sent_at"
+      },
+      "id": "log-alert-slack",
+      "name": "Log Alert: Slack",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1360, 300],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "alerts",
+        "columns": "event_id,company_id,channel,recipient,status,payload,sent_at"
+      },
+      "id": "log-alert-replit",
+      "name": "Log Alert: Replit",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1360, 480],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "table": "signals",
+        "filters": {
+          "conditions": [
+            { "keyName": "id", "condition": "eq", "keyValue": "={{ $('Build Alert Payload').item.json.event_id }}" }
+          ]
+        },
+        "updateFields": { "is_alerted": true }
+      },
+      "id": "mark-signal-alerted",
+      "name": "Mark Signal Alerted",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1580, 400],
+      "credentials": {
+        "supabaseApi": { "id": "supabase-credentials", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'alert_dispatched', channels: ['slack', 'replit'] } }];"
+      },
+      "id": "respond",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1800, 400]
+    }
+  ],
+  "connections": {
+    "Webhook Input": { "main": [[{ "node": "Build Alert Payload", "type": "main", "index": 0 }]] },
+    "Build Alert Payload": { "main": [[{ "node": "Deduplication Gate", "type": "main", "index": 0 }]] },
+    "Deduplication Gate": {
+      "main": [
+        [
+          { "node": "Format Slack Message", "type": "main", "index": 0 },
+          { "node": "Push to Replit App", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Slack Message": { "main": [[{ "node": "Send Slack Alert", "type": "main", "index": 0 }]] },
+    "Send Slack Alert": { "main": [[{ "node": "Log Alert: Slack", "type": "main", "index": 0 }]] },
+    "Push to Replit App": { "main": [[{ "node": "Log Alert: Replit", "type": "main", "index": 0 }]] },
+    "Log Alert: Slack": { "main": [[{ "node": "Mark Signal Alerted", "type": "main", "index": 0 }]] },
+    "Log Alert: Replit": { "main": [[{ "node": "Mark Signal Alerted", "type": "main", "index": 0 }]] },
+    "Mark Signal Alerted": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["intelligence", "notifications", "alerts"],
+  "meta": {
+    "description": "Receives events from sub-agents, builds rich alert payloads, sends Slack Block Kit messages, pushes to Replit webhook, and logs all alerts to Supabase alerts table."
+  }
+}

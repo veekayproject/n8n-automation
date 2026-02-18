@@ -1,0 +1,168 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "event.schema.json",
+  "title": "Event",
+  "description": "A processed, enriched business event derived from one or more signals",
+  "type": "object",
+  "required": ["company_id", "event_type", "title"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "signal_id": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "The source signal that generated this event"
+    },
+    "company_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "new_executive",
+        "executive_departure",
+        "executive_role_change",
+        "funding_round",
+        "ipo",
+        "acquisition_acquirer",
+        "acquisition_target",
+        "merger",
+        "partnership",
+        "press_release",
+        "product_launch",
+        "sec_filing_10k",
+        "sec_filing_8k",
+        "sec_filing_proxy",
+        "linkedin_post",
+        "layoff",
+        "expansion",
+        "strategic_shift",
+        "other"
+      ]
+    },
+    "event_subtype": {
+      "type": ["string", "null"],
+      "description": "More granular classification",
+      "examples": ["cro_hire", "cfo_departure", "series_b", "hostile_takeover"]
+    },
+    "title": {
+      "type": "string",
+      "description": "Short human-readable event title",
+      "examples": ["New CRO hired at Acme Corporation", "Acme raises $50M Series B"]
+    },
+    "summary": {
+      "type": ["string", "null"],
+      "description": "AI-generated 2-3 sentence summary of what happened and why it matters"
+    },
+    "importance_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "0-100 importance score. 80-100=critical, 60-79=high, 40-59=medium, 0-39=low"
+    },
+    "confidence_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "0-100 AI confidence in classification accuracy"
+    },
+    "event_date": {
+      "type": ["string", "null"],
+      "format": "date"
+    },
+    "entity_name": {
+      "type": ["string", "null"],
+      "description": "Name of the person or organization involved",
+      "examples": ["John Doe", "Acme Corp"]
+    },
+    "entity_role": {
+      "type": ["string", "null"],
+      "description": "Role or title of the entity",
+      "examples": ["Chief Revenue Officer", "Board Member"]
+    },
+    "previous_value": {
+      "type": ["object", "null"],
+      "description": "State before the change (for change-detection comparisons)",
+      "additionalProperties": true
+    },
+    "new_value": {
+      "type": ["object", "null"],
+      "description": "State after the change",
+      "additionalProperties": true
+    },
+    "source_urls": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      },
+      "description": "One or more URLs that document this event"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Free-form searchable tags",
+      "examples": [["c-suite", "revenue", "growth"], ["m-and-a", "strategic"]]
+    },
+    "is_duplicate": {
+      "type": "boolean",
+      "default": false
+    },
+    "duplicate_of": {
+      "type": ["string", "null"],
+      "format": "uuid",
+      "description": "ID of the canonical event this is a duplicate of"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false,
+  "examples": [
+    {
+      "id": "fff00001-1111-2222-3333-444444444444",
+      "signal_id": "aaa11111-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "company_id": "3f7a1b2c-4d5e-6f7a-8b9c-0d1e2f3a4b5c",
+      "event_type": "new_executive",
+      "event_subtype": "cro_hire",
+      "title": "Acme Corporation hires John Doe as new CRO",
+      "summary": "Acme Corporation announced the appointment of John Doe as Chief Revenue Officer, effective February 1 2026. Doe joins from XYZ Company where he led a 3x revenue growth over 4 years. This signals Acme's intent to accelerate enterprise sales and expand into EMEA markets.",
+      "importance_score": 85,
+      "confidence_score": 92,
+      "event_date": "2026-02-01",
+      "entity_name": "John Doe",
+      "entity_role": "Chief Revenue Officer",
+      "previous_value": null,
+      "new_value": {
+        "person_name": "John Doe",
+        "title": "Chief Revenue Officer",
+        "linkedin_url": "https://www.linkedin.com/in/john-doe",
+        "start_date": "2026-02-01"
+      },
+      "source_urls": [
+        "https://www.acme.com/newsroom/john-doe-cro",
+        "https://www.linkedin.com/in/john-doe"
+      ],
+      "tags": ["c-suite", "cro", "revenue", "hire", "leadership"],
+      "is_duplicate": false,
+      "duplicate_of": null,
+      "metadata": {},
+      "created_at": "2026-02-18T09:00:00Z",
+      "updated_at": "2026-02-18T09:00:00Z"
+    }
+  ]
+}

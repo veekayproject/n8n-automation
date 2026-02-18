@@ -1,0 +1,170 @@
+{
+  "_comment": "Rate limiting, caching, deduplication, and retry configuration for the Company Intelligence Platform",
+
+  "explorium_api": {
+    "_comment": "Adjust these values based on your actual Explorium plan limits",
+    "max_requests_per_minute": 60,
+    "max_requests_per_hour": 500,
+    "max_requests_per_day": 5000,
+    "max_requests_per_month": 100000,
+    "request_timeout_ms": 20000,
+    "concurrent_requests_max": 5,
+
+    "per_endpoint_limits": {
+      "leadership": {
+        "max_per_company_per_day": 4,
+        "cache_ttl_hours": 6,
+        "priority": "high"
+      },
+      "funding": {
+        "max_per_company_per_day": 1,
+        "cache_ttl_hours": 24,
+        "priority": "medium"
+      },
+      "ma_activity": {
+        "max_per_company_per_day": 1,
+        "cache_ttl_hours": 24,
+        "priority": "medium"
+      },
+      "news": {
+        "max_per_company_per_day": 4,
+        "cache_ttl_hours": 6,
+        "priority": "medium"
+      },
+      "sec_filings": {
+        "max_per_company_per_week": 2,
+        "cache_ttl_hours": 72,
+        "priority": "low"
+      },
+      "linkedin_activity": {
+        "max_per_company_per_day": 2,
+        "cache_ttl_hours": 12,
+        "priority": "high"
+      }
+    }
+  },
+
+  "openai_api": {
+    "_comment": "Controls AI usage costs. gpt-4o-mini at ~$0.15/1M input tokens is very cheap.",
+    "model_default": "gpt-4o-mini",
+    "model_high_value": "gpt-4o",
+    "max_tokens_per_classification": 500,
+    "max_tokens_per_summary": 600,
+    "max_tokens_per_ranking": 800,
+    "max_ai_calls_per_run": 250,
+    "skip_ai_for_importance_below": 30,
+    "_cost_note": "At 500 tokens/call and 250 calls/run: ~125K tokens = ~$0.02 per full run with gpt-4o-mini"
+  },
+
+  "retry_config": {
+    "max_retries": 3,
+    "backoff_strategy": "exponential",
+    "initial_delay_ms": 2000,
+    "backoff_multiplier": 2,
+    "max_delay_ms": 16000,
+    "_sequence": "2s → 4s → 8s → fail",
+    "retryable_http_codes": [429, 500, 502, 503, 504],
+    "non_retryable_http_codes": [400, 401, 403, 404, 422]
+  },
+
+  "deduplication": {
+    "signal_hash_algorithm": "sha256",
+    "signal_hash_components": ["company_id", "signal_type", "unique_key"],
+    "dedup_window_hours": 24,
+    "alert_dedup_window_hours": 48,
+    "_comment": "A signal with the same hash will never be inserted twice. Alerts for the same event_id are suppressed for 48h."
+  },
+
+  "caching": {
+    "enabled": true,
+    "backend": "supabase_signal_cache_table",
+    "_alt_backend": "Use Redis if you need sub-second cache lookups at scale",
+    "default_ttl_hours": 6,
+    "max_cache_size_per_company_mb": 5,
+    "cache_purge_schedule": "0 2 * * *",
+    "_cache_purge_note": "Run purge_expired_cache() SQL function daily at 2am UTC or via pg_cron"
+  },
+
+  "scheduling": {
+    "_comment": "n8n cron expressions for scheduling workflows",
+    "master_orchestrator": "0 */6 * * *",
+    "_master_note": "Every 6 hours: 00:00, 06:00, 12:00, 18:00 UTC",
+
+    "per_tier": {
+      "tier_1_high_priority": {
+        "schedule": "0 */6 * * *",
+        "description": "Every 6 hours",
+        "signal_types": ["leadership_change", "linkedin_activity", "news"]
+      },
+      "tier_2_medium_priority": {
+        "schedule": "0 6 * * *",
+        "description": "Once daily at 6am UTC",
+        "signal_types": ["leadership_change", "funding", "ma_activity", "news"]
+      },
+      "tier_3_low_priority": {
+        "schedule": "0 6 * * 1",
+        "description": "Weekly on Monday 6am UTC",
+        "signal_types": ["leadership_change", "sec_filings", "funding"]
+      }
+    },
+
+    "by_signal_type": {
+      "leadership_change": {
+        "tier_1": "0 */6 * * *",
+        "tier_2": "0 6 * * *",
+        "tier_3": "0 6 * * 1",
+        "_rationale": "Leadership changes are the highest-value signal; check frequently"
+      },
+      "funding": {
+        "all_tiers": "0 6 * * *",
+        "_rationale": "Funding rounds are public and don't change intra-day"
+      },
+      "ma_activity": {
+        "all_tiers": "0 6 * * *",
+        "_rationale": "M&A announcements are public events; daily check is sufficient"
+      },
+      "press_release": {
+        "tier_1": "0 */6 * * *",
+        "tier_2": "0 6 * * *",
+        "tier_3": "0 6 * * 1"
+      },
+      "sec_filing": {
+        "tier_1": "0 6 * * 1,4",
+        "tier_2": "0 6 * * 1",
+        "tier_3": "0 6 1 * *",
+        "_rationale": "SEC filings are infrequent; weekly/biweekly is sufficient for most companies"
+      },
+      "linkedin_activity": {
+        "tier_1": "0 8,17 * * 1-5",
+        "tier_2": "0 8 * * 1-5",
+        "tier_3": "0 8 * * 1",
+        "_rationale": "LinkedIn posts happen during business hours Mon-Fri only"
+      }
+    }
+  },
+
+  "circuit_breaker": {
+    "_comment": "If error rate exceeds threshold, pause that sub-agent to prevent runaway API costs",
+    "enabled": true,
+    "error_rate_threshold_pct": 50,
+    "evaluation_window_runs": 5,
+    "cooldown_minutes": 30,
+    "_implementation": "Track consecutive errors in workflow_runs table; if 3 of last 5 runs failed for a sub-agent, skip it for 30 minutes"
+  },
+
+  "batch_controls": {
+    "max_companies_per_orchestration_run": 50,
+    "batch_size": 5,
+    "delay_between_batches_ms": 1000,
+    "max_signals_per_company_per_run": 20,
+    "max_events_to_alert_per_run": 10,
+    "_comment": "These limits prevent runaway costs if a company suddenly has 100+ signals"
+  },
+
+  "cost_monitoring": {
+    "daily_api_cost_alert_usd": 10,
+    "monthly_api_cost_alert_usd": 150,
+    "_implementation": "Track credits_used in api_usage table; n8n scheduled job checks daily sum and sends Slack alert if exceeded",
+    "track_in_table": "api_usage"
+  }
+}
