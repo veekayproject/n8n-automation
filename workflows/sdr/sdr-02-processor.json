@@ -1,0 +1,787 @@
+{
+  "name": "SDR-02: Lead Processor",
+  "nodes": [
+    {
+      "id": "sdr2-0002-0002-0002-000000000001",
+      "name": "Webhook: Start Processing",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [160, 380],
+      "webhookId": "sdr-processor-run",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sdr-processor-run",
+        "responseMode": "immediateResponse",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000002",
+      "name": "Fetch New Candidates",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [380, 380],
+      "parameters": {
+        "operation": "getAll",
+        "tableId": "sdr_candidates",
+        "returnAll": false,
+        "limit": 100,
+        "filterByFormula": "={{ `status=eq.new,run_id=eq.${$json.body.run_id}` }}",
+        "options": {
+          "filters": {
+            "conditions": [
+              { "keyName": "status",  "condition": "eq", "keyValue": "new" },
+              { "keyName": "run_id",  "condition": "eq", "keyValue": "={{ $json.body.run_id }}" }
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000003",
+      "name": "Split: One Lead at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [600, 380],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000010",
+      "name": "ICP Qualification Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [820, 380],
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\n\nconst TARGET_TITLES = [\n  'vp sales','vp of sales','vice president sales','vice president of sales',\n  'chief revenue officer','cro',\n  'chief marketing officer','cmo',\n  'chief business officer','cbo',\n  'director of sales','director sales','head of sales',\n  'vp revenue operations','vp revops','vp of revenue operations',\n  'director revops','director of revenue operations','head of revops','head of revenue operations',\n  'vp marketing','vp of marketing',\n  'director marketing','director of marketing',\n  'director demand generation','director of demand generation','head of demand gen',\n  'head of gtm','head of go-to-market','vp go-to-market','vp gtm',\n  'sales enablement','head of sales enablement','director of sales enablement','vp sales enablement',\n  'head of partnerships','director of partnerships','vp partnerships','vp of partnerships',\n  'sdr manager','sales development manager','sales development representative manager',\n  'sales manager'\n];\n\nconst C_VP_TITLES = [\n  'cro','cmo','cbo','chief revenue','chief marketing','chief business',\n  'vp sales','vp of sales','vp revenue','vp revops','vp of revenue',\n  'vp marketing','vp of marketing','vp demand','vp partnerships','vp of partnerships',\n  'vp go-to-market','vp gtm','vp sales enablement','vp of sales enablement',\n  'vice president'\n];\n\nconst COMPANY_DISQUALIFIERS = [\n  'government','public sector','nonprofit','non-profit','not for profit','not-for-profit',\n  'agency','freelance','consultant','solo',\n  'defense','military','federal','municipal','county','state agency'\n];\n\nconst GEO_ALLOWED = ['united states','us','usa','canada','ca','canada'];\nconst GEO_BLOCKED = ['united kingdom','uk','india','in','australia','au','uae',\n  'saudi','qatar','dubai','bahrain','oman','kuwait','pakistan','singapore',\n  'philippines','nigeria','south africa'];\n\nfunction qualify(lead) {\n  // --- Geo check ---\n  const country = (lead.country || '').toLowerCase();\n  if (GEO_BLOCKED.some(g => country.includes(g))) {\n    return { qualified: false, reason: `GEO_BLOCKED — country: ${lead.country}`, route: null };\n  }\n  if (!GEO_ALLOWED.some(g => country.includes(g)) && country.length > 0) {\n    return { qualified: false, reason: `GEO_OUT_OF_SCOPE — country: ${lead.country}`, route: null };\n  }\n\n  // --- Title check ---\n  const title = (lead.title || '').toLowerCase().trim();\n  if (!title) {\n    return { qualified: false, reason: 'MISSING_TITLE — no job title available', route: null };\n  }\n  const titleMatches = TARGET_TITLES.some(t => title.includes(t));\n  if (!titleMatches) {\n    return { qualified: false, reason: `TITLE_MISMATCH — \"${lead.title}\" not in ICP target titles`, route: null };\n  }\n\n  // --- Manager seniority gate: only qualify if team of 5+ can be inferred ---\n  const isManagerOnly = (title.includes('manager') || title.includes('mgr')) &&\n    !title.includes('vp') && !title.includes('vice president') &&\n    !title.includes('director') && !title.includes('head of') &&\n    !title.includes('chief');\n  // Note: Apollo enrichment rarely returns team_size. Gate passes unless we have evidence team < 5.\n  // Flag as seniority='manager' for human review in approval queue.\n\n  // --- Company disqualifier check ---\n  const companyCtx = [\n    lead.company_name || '',\n    lead.company_type || '',\n    lead.company_description || ''\n  ].join(' ').toLowerCase();\n\n  for (const disq of COMPANY_DISQUALIFIERS) {\n    if (companyCtx.includes(disq)) {\n      return { qualified: false, reason: `COMPANY_DISQUALIFIED — matches \"${disq}\"`, route: null };\n    }\n  }\n\n  // --- Require some B2B/sales motion signal ---\n  // Apollo hiring signal already confirms this; Explorium contacts are at commercial cos.\n  // For LinkedIn signal leads with no company data, flag as needs_review.\n  const signalType = lead.signal_type || '';\n  const hasMinCompanyData = lead.company_name && (lead.company_domain || lead.linkedin_url || signalType === 'hiring');\n  if (!hasMinCompanyData) {\n    return { qualified: false, reason: 'INSUFFICIENT_COMPANY_DATA — missing domain and LinkedIn for verification', route: null };\n  }\n\n  // --- Determine routing ---\n  const isCOrVP = C_VP_TITLES.some(t => title.includes(t));\n  const seniority = isCOrVP ? (title.includes('chief') || ['cro','cmo','cbo'].includes(title) ? 'c_suite' : 'vp') :\n    (title.includes('director') ? 'director' :\n      title.includes('head') ? 'head' : 'manager');\n\n  return {\n    qualified: true,\n    reason: null,\n    route: isCOrVP ? 'auto_push' : 'approval_queue',\n    seniority\n  };\n}\n\nconst result = qualify(lead);\nreturn [{\n  json: {\n    ...lead,\n    qualified: result.qualified,\n    disqualification_reason: result.reason || null,\n    route: result.route,\n    seniority: result.seniority || null,\n    icp_gate_details: result\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000011",
+      "name": "IF: Qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1040, 380],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "qualified-check",
+              "leftValue": "={{ $json.qualified }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000012",
+      "name": "Log: Disqualified",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1260, 540],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",                      "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "qualified",               "fieldValue": "false" },
+            { "fieldId": "disqualification_reason", "fieldValue": "={{ $json.disqualification_reason }}" },
+            { "fieldId": "icp_gate_details",        "fieldValue": "={{ JSON.stringify($json.icp_gate_details) }}" },
+            { "fieldId": "status",                  "fieldValue": "disqualified" },
+            { "fieldId": "processed_at",            "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000013",
+      "name": "Back to Batch (Disqualified)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1480, 540],
+      "parameters": {}
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000020",
+      "name": "Apollo: Enrich Person",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1260, 280],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/people/match",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  first_name: $json.first_name,\n  last_name: $json.last_name,\n  organization_name: $json.company_name,\n  domain: $json.company_domain,\n  linkedin_url: $json.linkedin_url,\n  email: $json.email,\n  reveal_personal_emails: false,\n  reveal_phone_number: false\n}) }}",
+        "options": { "timeout": 20000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000021",
+      "name": "Merge Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1480, 280],
+      "parameters": {
+        "jsCode": "const enriched = $input.first().json;\nconst person = enriched.person || {};\n\n// Pull original lead data from the ICP gate node\nconst original = $('ICP Qualification Gate').item.json;\n\n// Merge: enrichment wins for email/linkedin if present, else keep original\nconst merged = {\n  ...original,\n  email: person.email || original.email,\n  linkedin_url: person.linkedin_url || original.linkedin_url,\n  title: person.title || original.title,\n  apollo_person_id: person.id || original.apollo_person_id,\n  has_valid_email: !!(person.email || original.email),\n  has_linkedin: !!(person.linkedin_url || original.linkedin_url),\n  company_name: person.organization?.name || original.company_name,\n  company_domain: person.organization?.primary_domain || original.company_domain,\n  company_size_range: person.organization?.employees_range || original.company_size_range,\n  company_description: person.organization?.short_description || original.company_description || '',\n  has_sdr_presence: person.organization?.departments?.some(d =>\n    ['sales','business development','revenue'].some(s => d.toLowerCase().includes(s))\n  ) || false,\n  enriched_data: {\n    apollo_raw: {\n      seniority: person.seniority,\n      departments: person.departments,\n      subdepartments: person.subdepartments,\n      email_status: person.contact?.email_status || person.email_status,\n      phone_numbers: [],\n      city: person.city,\n      state: person.state,\n      country: person.country\n    }\n  }\n};\n\n// Update country from enrichment if better\nif (person.country) merged.country = person.country;\n\n// Block if enrichment reveals geo-blocked country\nconst GEO_BLOCKED = ['united kingdom','uk','india','australia','uae','saudi','qatar'];\nconst country = (merged.country || '').toLowerCase();\nif (GEO_BLOCKED.some(g => country.includes(g))) {\n  return [{ json: { ...merged, _geo_blocked_post_enrichment: true } }];\n}\n\nreturn [{ json: merged }];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000022",
+      "name": "IF: Has Email or LinkedIn?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1700, 280],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "has-contact",
+              "leftValue": "={{ $json.has_valid_email || $json.has_linkedin }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000023",
+      "name": "Log: No Contact Info",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1920, 400],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",                      "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "qualified",               "fieldValue": "false" },
+            { "fieldId": "disqualification_reason", "fieldValue": "NO_CONTACT_INFO — no valid email or LinkedIn after enrichment" },
+            { "fieldId": "status",                  "fieldValue": "disqualified" },
+            { "fieldId": "processed_at",            "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000030",
+      "name": "Build Email Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1920, 180],
+      "parameters": {
+        "jsCode": "const lead = $input.first().json;\nconst signal = lead.signal_type || 'hiring';\nconst details = lead.signal_details || {};\nconst bookingLink = process.env.SDR_BOOKING_LINK || 'https://meetings-na2.hubspot.com/shivang7/demo-call-with-vieu';\n\nconst signalAngleMap = {\n  funding: {\n    angle: 'funding',\n    subject_style: 'work',\n    body_style: 'priorities',\n    instructions: `The trigger is: ${details.trigger || 'recent funding round'}. Open by naming the funding round and the growth pressure that typically follows (more pipeline expected faster than headcount can scale). Bridge to why warm exec access is the leverage point.`\n  },\n  hiring: {\n    angle: 'hiring',\n    subject_style: 'work',\n    body_style: 'priorities',\n    instructions: `The trigger is: the company is actively hiring AEs, BDRs, or SDRs. Open referencing the active hiring push and the math problem of scaling outbound headcount without scaling warm access to senior buyers.`\n  },\n  leadership_change: {\n    angle: 'leadership_change',\n    subject_style: 'work',\n    body_style: 'priorities',\n    instructions: `The trigger is: ${details.trigger || 'recent leadership change'}. Open referencing the recent change (if a title is known: \"${details.new_title || details.trigger || 'the leadership change'}\") and the re-prioritization that typically follows — new exec in seat usually means new pipeline expectations.`\n  },\n  linkedin_engagement: {\n    angle: 'linkedin_engagement',\n    subject_style: 'personal',\n    body_style: 'personal',\n    instructions: `The trigger is: this person engaged with LinkedIn content about warm intros or referrals (theme: \"${(details.post_theme || '').substring(0, 150)}\"). Open by referencing the post theme warmly (paraphrase only — never quote). Bridge from their interest to the business problem Vieu solves.`\n  }\n};\n\nconst angle = signalAngleMap[signal] || signalAngleMap.hiring;\n\nconst systemPrompt = `You are an AI that writes cold outbound sales emails. Output ONLY valid JSON — no markdown, no explanation, no extra text.`;\n\nconst userPrompt = `Write a cold outbound email from Debrup Saha (deb@vieuai.com) at Vieu to the following prospect.\n\nVIEU CONTEXT:\n- One-liner: Vieu is the system of connections that LinkedIn never was — a 900M-person, 50M-company relationship graph that surfaces warm executive introduction paths for enterprise sales teams.\n- Four AI agents: Exec Connector Agent (warm intro paths), OrgChart Mapper (buying committees), Deal Insider (investor/partner paths), Roadshow Assistant (event fill through the network).\n- Outcomes to choose from (pick the ONE most relevant to this lead's situation):\n  * Win-rates up to 3x higher with early exec engagement\n  * Deals closing 1-3 months faster with exec sponsorship\n  * Deal size up ~28% with exec sponsor in place before the AE works up the org\n  * Warm exec access without cold prospecting\n- Booking link: ${bookingLink}\n- Sender first person: \"I\" not \"we\"\n\nPROSPECT:\n- Name: ${lead.first_name || ''} ${lead.last_name || ''}\n- Title: ${lead.title || ''}\n- Company: ${lead.company_name || ''}\n- Company size: ${lead.company_size_range || 'unknown'}\n\nTRIGGERING SIGNAL: ${signal}\nSIGNAL DETAILS: ${JSON.stringify(details)}\n\nEMAIL ANGLE INSTRUCTIONS:\n${angle.instructions}\n\nSUBJECT LINE (${angle.subject_style} style):\n- ${angle.subject_style === 'work' ? 'Anchor on the company priority, challenge, or signal. 4-8 words, no emoji.' : 'Anchor on the contact personal interest or post theme. 4-8 words, no emoji.'}\n\nBODY (${angle.body_style} style, 4 lines, 60-110 words TOTAL):\n${angle.body_style === 'priorities' ?\n  '- Line 1: Name the triggering signal and what it implies for them right now\\n- Line 2: Why this challenge is hard in their market/stack right now\\n- Line 3: ONE Vieu outcome — the most relevant one for this situation\\n- Line 4: CTA: \"Worth 15 minutes next week?\" followed by the booking link' :\n  '- Line 1: Warm opener referencing the personal hook (paraphrase post theme — never quote)\\n- Line 2: Bridge from personal interest to a work-relevant business observation\\n- Line 3: ONE Vieu outcome, lighter touch\\n- Line 4: CTA: \"Open to a quick chat?\" followed by the booking link'\n}\n\nHARD RULES — ALL MUST BE FOLLOWED OR THE EMAIL WILL BE REJECTED:\n1. Max 110 words in body (count every word)\n2. Min 60 words in body\n3. NEVER use these words: leverage, synergy, ecosystem, circle back, touch base\n4. NEVER invent any fact not explicitly present in the signal details above\n5. NEVER name any mutual introducer\n6. NEVER quote a LinkedIn post verbatim\n7. NEVER say just \"AI\" — say \"AI agents\" or \"Vieu's agents\"\n8. First-person singular (I, not we)\n9. No emojis. No exclamation marks.\n10. Body must include the booking link: ${bookingLink}\n\nReturn ONLY this JSON object, nothing else:\n{\n  \"subject\": \"<4-8 word subject line>\",\n  \"body\": \"<email body, max 110 words>\",\n  \"angle\": \"${angle.angle}\",\n  \"subject_style\": \"${angle.subject_style}\",\n  \"body_style\": \"${angle.body_style}\",\n  \"word_count\": <exact word count of body as integer>\n}`;\n\nreturn [{\n  json: {\n    ...lead,\n    _prompt: { system: systemPrompt, user: userPrompt },\n    _angle: angle.angle,\n    _subject_style: angle.subject_style,\n    _body_style: angle.body_style\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000031",
+      "name": "Claude: Generate Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [2140, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key",          "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version",   "value": "2023-06-01" },
+            { "name": "Content-Type",        "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: $env.ANTHROPIC_MODEL || 'claude-haiku-4-5-20251001',\n  max_tokens: 512,\n  temperature: 0.4,\n  system: $json._prompt.system,\n  messages: [\n    { role: 'user', content: $json._prompt.user }\n  ]\n}) }}",
+        "options": { "timeout": 30000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000032",
+      "name": "Parse Email Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2360, 180],
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst lead = $('Build Email Prompt').item.json;\n\nlet emailData;\ntry {\n  const rawText = response.content?.[0]?.text || '';\n  // Strip any accidental markdown code fences\n  const cleaned = rawText.replace(/```json\\n?/g,'').replace(/```\\n?/g,'').trim();\n  emailData = JSON.parse(cleaned);\n} catch(e) {\n  return [{\n    json: {\n      ...lead,\n      _email_parse_error: true,\n      _parse_error_detail: String(e),\n      _raw_response: response.content?.[0]?.text || ''\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...lead,\n    _email: emailData,\n    _email_parse_error: false\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000033",
+      "name": "AI Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2580, 180],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst email = item._email || {};\nconst lead = item;\n\nif (item._email_parse_error) {\n  return [{ json: { ...item, _review_passed: false, _review_failures: ['EMAIL_PARSE_FAILED — Claude returned invalid JSON'] } }];\n}\n\nconst BANNED_WORDS = ['leverage', 'synergy', 'ecosystem', 'circle back', 'touch base'];\nconst BOOKING_LINK = process.env.SDR_BOOKING_LINK || 'https://meetings-na2.hubspot.com/shivang7/demo-call-with-vieu';\n\nconst failures = [];\n\n// Word count\nconst bodyWords = (email.body || '').trim().split(/\\s+/).filter(Boolean);\nconst wc = bodyWords.length;\nif (wc > 110) failures.push(`WORD_COUNT_EXCEEDED — ${wc} words (max 110)`);\nif (wc < 60)  failures.push(`WORD_COUNT_TOO_SHORT — ${wc} words (min 60)`);\n\n// Banned words\nconst bodyLower = (email.body || '').toLowerCase();\nfor (const w of BANNED_WORDS) {\n  if (bodyLower.includes(w)) failures.push(`BANNED_WORD — \"${w}\"`);\n}\n\n// Generic AI check\nconst hasGenericAI = /\\bai\\b/i.test(email.body) &&\n  !email.body.toLowerCase().includes('ai agents') &&\n  !email.body.toLowerCase().includes(\"vieu's agents\");\nif (hasGenericAI) failures.push('GENERIC_AI_MENTION — say \"AI agents\" or \"Vieu\\'s agents\" not just \"AI\"');\n\n// No emojis\nif (/[\\u{1F300}-\\u{1FAFF}]/u.test(email.body || '')) failures.push('CONTAINS_EMOJI');\n\n// No exclamation marks\nif ((email.body || '').includes('!')) failures.push('CONTAINS_EXCLAMATION_MARK');\n\n// Subject length (4-8 words)\nconst subjectWords = (email.subject || '').trim().split(/\\s+/).filter(Boolean).length;\nif (subjectWords < 4) failures.push(`SUBJECT_TOO_SHORT — ${subjectWords} words (min 4)`);\nif (subjectWords > 8) failures.push(`SUBJECT_TOO_LONG — ${subjectWords} words (max 8)`);\n\n// Booking link present\nif (!email.body.includes('meetings-na2.hubspot.com/shivang7/demo-call-with-vieu')) {\n  failures.push('MISSING_BOOKING_LINK — booking link must be in body');\n}\n\n// Subject style match\nconst SIGNAL_SUBJECT_STYLE = { funding: 'work', hiring: 'work', leadership_change: 'work', linkedin_engagement: 'personal' };\nconst expectedStyle = SIGNAL_SUBJECT_STYLE[email.angle] || SIGNAL_SUBJECT_STYLE[lead._angle];\nif (expectedStyle && email.subject_style && email.subject_style !== expectedStyle) {\n  failures.push(`WRONG_SUBJECT_STYLE — signal \"${email.angle}\" needs \"${expectedStyle}\" style, got \"${email.subject_style}\"`);\n}\n\nreturn [{\n  json: {\n    ...item,\n    _review_passed: failures.length === 0,\n    _review_failures: failures,\n    _word_count: wc\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000034",
+      "name": "IF: Review Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2800, 180],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "review-pass",
+              "leftValue": "={{ $json._review_passed }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000035",
+      "name": "Save Email to DB",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3020, 100],
+      "parameters": {
+        "operation": "insert",
+        "tableId": "sdr_emails",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "candidate_id",        "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "run_id",               "fieldValue": "={{ $json.run_id }}" },
+            { "fieldId": "subject",              "fieldValue": "={{ $json._email.subject }}" },
+            { "fieldId": "body",                 "fieldValue": "={{ $json._email.body }}" },
+            { "fieldId": "angle",                "fieldValue": "={{ $json._email.angle }}" },
+            { "fieldId": "subject_style",        "fieldValue": "={{ $json._email.subject_style }}" },
+            { "fieldId": "body_style",           "fieldValue": "={{ $json._email.body_style }}" },
+            { "fieldId": "word_count",           "fieldValue": "={{ $json._word_count }}" },
+            { "fieldId": "review_passed",        "fieldValue": "true" },
+            { "fieldId": "review_failures",      "fieldValue": "[]" },
+            { "fieldId": "generation_attempt",   "fieldValue": "1" },
+            { "fieldId": "status",               "fieldValue": "review_passed" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000036",
+      "name": "Log: Review Failed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3020, 280],
+      "parameters": {
+        "operation": "insert",
+        "tableId": "sdr_emails",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "candidate_id",      "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "run_id",             "fieldValue": "={{ $json.run_id }}" },
+            { "fieldId": "subject",            "fieldValue": "={{ $json._email?.subject || '' }}" },
+            { "fieldId": "body",               "fieldValue": "={{ $json._email?.body || '' }}" },
+            { "fieldId": "angle",              "fieldValue": "={{ $json._angle }}" },
+            { "fieldId": "word_count",         "fieldValue": "={{ $json._word_count || 0 }}" },
+            { "fieldId": "review_passed",      "fieldValue": "false" },
+            { "fieldId": "review_failures",    "fieldValue": "={{ JSON.stringify($json._review_failures) }}" },
+            { "fieldId": "generation_attempt", "fieldValue": "1" },
+            { "fieldId": "status",             "fieldValue": "review_failed" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000037",
+      "name": "Update Candidate: Review Failed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3240, 280],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",           "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "status",       "fieldValue": "review_failed" },
+            { "fieldId": "processed_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000040",
+      "name": "Route: C-Level/VP vs Queue",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [3240, 100],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "route-check",
+              "leftValue": "={{ $json.route }}",
+              "rightValue": "auto_push",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000050",
+      "name": "Apollo: Find or Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3460, 40],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/contacts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  first_name: $json.first_name,\n  last_name: $json.last_name,\n  title: $json.title,\n  email: $json.email,\n  organization_name: $json.company_name,\n  website_url: $json.company_domain ? `https://${$json.company_domain}` : undefined,\n  linkedin_url: $json.linkedin_url,\n  label_names: [$env.APOLLO_SDR_LABEL || 'AI SDR lead list']\n}) }}",
+        "options": { "timeout": 20000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000051",
+      "name": "Apollo: Get/Create Sequence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [3680, 40],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.apollo.io/api/v1/emailer_campaigns",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "api_key", "value": "={{ $env.APOLLO_API_KEY }}" },
+            { "name": "name",    "value": "AI SDR leads" }
+          ]
+        },
+        "options": { "timeout": 15000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000052",
+      "name": "Resolve Sequence ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3900, 40],
+      "parameters": {
+        "jsCode": "const sequenceData = $input.first().json;\nconst sequences = sequenceData.emailer_campaigns || [];\nconst lead = $('Route: C-Level/VP vs Queue').item.json;\nconst contactData = $('Apollo: Find or Create Contact').item.json;\n\n// Find sequence named 'AI SDR leads' (case-insensitive)\nconst seq = sequences.find(s => (s.name || '').toLowerCase() === 'ai sdr leads');\nconst sequenceId = seq?.id || process.env.APOLLO_SDR_SEQUENCE_ID || null;\n\nreturn [{\n  json: {\n    ...lead,\n    _apollo_contact_id: contactData.contact?.id || contactData.id || null,\n    _apollo_sequence_id: sequenceId,\n    _sequence_found: !!sequenceId\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000053",
+      "name": "IF: Sequence Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [4120, 40],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "seq-exists",
+              "leftValue": "={{ $json._sequence_found }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000054",
+      "name": "Apollo: Create Sequence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4340, 120],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/emailer_campaigns",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  name: 'AI SDR leads',\n  permissions: 'private',\n  active: true\n}) }}",
+        "options": { "timeout": 15000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000055",
+      "name": "Merge Sequence ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [4560, 40],
+      "parameters": {
+        "jsCode": "// If sequence was just created, use that ID. Otherwise use the found one.\nconst current = $input.first().json;\nlet seqId = current._apollo_sequence_id;\n\n// Try to pick up newly created sequence ID if we came from the create branch\ntry {\n  const created = $('Apollo: Create Sequence').item?.json;\n  if (created?.emailer_campaign?.id && !seqId) {\n    seqId = created.emailer_campaign.id;\n  }\n} catch(e) {}\n\nreturn [{ json: { ...current, _apollo_sequence_id: seqId } }];"
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000056",
+      "name": "Apollo: Add to Sequence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [4780, 40],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.apollo.io/api/v1/emailer_campaigns/{{ $json._apollo_sequence_id }}/add_contact_ids",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  contact_ids: [$json._apollo_contact_id],\n  send_email_from_email_account_id: $env.APOLLO_EMAIL_ACCOUNT_ID || undefined,\n  emailer_schedule_id: null\n}) }}",
+        "options": { "timeout": 20000 }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000057",
+      "name": "Log: Auto-Push Success",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [5000, 40],
+      "parameters": {
+        "operation": "insert",
+        "tableId": "sdr_apollo_pushes",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "candidate_id",       "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "apollo_contact_id",  "fieldValue": "={{ $json._apollo_contact_id }}" },
+            { "fieldId": "apollo_sequence_id", "fieldValue": "={{ $json._apollo_sequence_id }}" },
+            { "fieldId": "push_method",        "fieldValue": "auto_push" },
+            { "fieldId": "push_status",        "fieldValue": "success" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000058",
+      "name": "Update Candidate: Pushed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [5220, 40],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",                "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "qualified",         "fieldValue": "true" },
+            { "fieldId": "seniority",         "fieldValue": "={{ $json.seniority }}" },
+            { "fieldId": "apollo_person_id",  "fieldValue": "={{ $json._apollo_contact_id }}" },
+            { "fieldId": "enriched_data",     "fieldValue": "={{ JSON.stringify($json.enriched_data) }}" },
+            { "fieldId": "status",            "fieldValue": "pushed" },
+            { "fieldId": "processed_at",      "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000059",
+      "name": "Slack: Auto-Push Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [5440, 40],
+      "parameters": {
+        "operation": "post",
+        "channel": "={{ $env.SLACK_SDR_CHANNEL_ID }}",
+        "text": "✅ *Auto-Pushed to Apollo*\n*{{ $json.first_name }} {{ $json.last_name }}* — {{ $json.title }} @ {{ $json.company_name }}\nSignal: {{ $json.signal_type }} | Seniority: {{ $json.seniority }}\nSubject: _{{ $json._email.subject }}_",
+        "attachments": [],
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": { "id": "3", "name": "Slack Bot" }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000060",
+      "name": "Add to Approval Queue",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3460, 160],
+      "parameters": {
+        "operation": "insert",
+        "tableId": "sdr_approval_queue",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "candidate_id",    "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "run_id",           "fieldValue": "={{ $json.run_id }}" },
+            { "fieldId": "contact_name",     "fieldValue": "={{ $json.first_name }} {{ $json.last_name }}" },
+            { "fieldId": "contact_title",    "fieldValue": "={{ $json.title }}" },
+            { "fieldId": "company_name",     "fieldValue": "={{ $json.company_name }}" },
+            { "fieldId": "signal_type",      "fieldValue": "={{ $json.signal_type }}" },
+            { "fieldId": "email_subject",    "fieldValue": "={{ $json._email?.subject }}" },
+            { "fieldId": "email_body",       "fieldValue": "={{ $json._email?.body }}" },
+            { "fieldId": "email_word_count", "fieldValue": "={{ $json._word_count }}" },
+            { "fieldId": "status",           "fieldValue": "pending" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000061",
+      "name": "Update Candidate: Queued",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [3680, 160],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",           "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "qualified",    "fieldValue": "true" },
+            { "fieldId": "seniority",    "fieldValue": "={{ $json.seniority }}" },
+            { "fieldId": "enriched_data","fieldValue": "={{ JSON.stringify($json.enriched_data) }}" },
+            { "fieldId": "status",       "fieldValue": "queued" },
+            { "fieldId": "processed_at", "fieldValue": "={{ new Date().toISOString() }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr2-0002-0002-0002-000000000062",
+      "name": "Slack: Queue Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [3900, 160],
+      "parameters": {
+        "operation": "post",
+        "channel": "={{ $env.SLACK_SDR_CHANNEL_ID }}",
+        "text": "🔍 *Pending Approval*\n*{{ $json.first_name }} {{ $json.last_name }}* — {{ $json.title }} @ {{ $json.company_name }}\nSignal: {{ $json.signal_type }}\nSubject: _{{ $json._email?.subject }}_\n\nApprove or reject via the SDR-03 webhook.",
+        "attachments": [],
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": { "id": "3", "name": "Slack Bot" }
+      }
+    },
+
+    {
+      "id": "sdr2-0002-0002-0002-000000000070",
+      "name": "Back to Batch Loop",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [5660, 200],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Webhook: Start Processing": {
+      "main": [[{ "node": "Fetch New Candidates", "type": "main", "index": 0 }]]
+    },
+    "Fetch New Candidates": {
+      "main": [[{ "node": "Split: One Lead at a Time", "type": "main", "index": 0 }]]
+    },
+    "Split: One Lead at a Time": {
+      "main": [
+        [{ "node": "ICP Qualification Gate", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "ICP Qualification Gate": {
+      "main": [[{ "node": "IF: Qualified?", "type": "main", "index": 0 }]]
+    },
+    "IF: Qualified?": {
+      "main": [
+        [{ "node": "Apollo: Enrich Person",   "type": "main", "index": 0 }],
+        [{ "node": "Log: Disqualified",        "type": "main", "index": 0 }]
+      ]
+    },
+    "Log: Disqualified": {
+      "main": [[{ "node": "Back to Batch (Disqualified)", "type": "main", "index": 0 }]]
+    },
+    "Back to Batch (Disqualified)": {
+      "main": [[{ "node": "Split: One Lead at a Time", "type": "main", "index": 0 }]]
+    },
+    "Apollo: Enrich Person": {
+      "main": [[{ "node": "Merge Enrichment", "type": "main", "index": 0 }]]
+    },
+    "Merge Enrichment": {
+      "main": [[{ "node": "IF: Has Email or LinkedIn?", "type": "main", "index": 0 }]]
+    },
+    "IF: Has Email or LinkedIn?": {
+      "main": [
+        [{ "node": "Build Email Prompt",  "type": "main", "index": 0 }],
+        [{ "node": "Log: No Contact Info","type": "main", "index": 0 }]
+      ]
+    },
+    "Log: No Contact Info": {
+      "main": [[{ "node": "Split: One Lead at a Time", "type": "main", "index": 0 }]]
+    },
+    "Build Email Prompt": {
+      "main": [[{ "node": "Claude: Generate Email", "type": "main", "index": 0 }]]
+    },
+    "Claude: Generate Email": {
+      "main": [[{ "node": "Parse Email Response", "type": "main", "index": 0 }]]
+    },
+    "Parse Email Response": {
+      "main": [[{ "node": "AI Review", "type": "main", "index": 0 }]]
+    },
+    "AI Review": {
+      "main": [[{ "node": "IF: Review Passed?", "type": "main", "index": 0 }]]
+    },
+    "IF: Review Passed?": {
+      "main": [
+        [{ "node": "Save Email to DB",    "type": "main", "index": 0 }],
+        [{ "node": "Log: Review Failed",  "type": "main", "index": 0 }]
+      ]
+    },
+    "Log: Review Failed": {
+      "main": [[{ "node": "Update Candidate: Review Failed", "type": "main", "index": 0 }]]
+    },
+    "Update Candidate: Review Failed": {
+      "main": [[{ "node": "Split: One Lead at a Time", "type": "main", "index": 0 }]]
+    },
+    "Save Email to DB": {
+      "main": [[{ "node": "Route: C-Level/VP vs Queue", "type": "main", "index": 0 }]]
+    },
+    "Route: C-Level/VP vs Queue": {
+      "main": [
+        [{ "node": "Apollo: Find or Create Contact", "type": "main", "index": 0 }],
+        [{ "node": "Add to Approval Queue",           "type": "main", "index": 0 }]
+      ]
+    },
+    "Apollo: Find or Create Contact": {
+      "main": [[{ "node": "Apollo: Get/Create Sequence", "type": "main", "index": 0 }]]
+    },
+    "Apollo: Get/Create Sequence": {
+      "main": [[{ "node": "Resolve Sequence ID", "type": "main", "index": 0 }]]
+    },
+    "Resolve Sequence ID": {
+      "main": [[{ "node": "IF: Sequence Exists?", "type": "main", "index": 0 }]]
+    },
+    "IF: Sequence Exists?": {
+      "main": [
+        [{ "node": "Merge Sequence ID",       "type": "main", "index": 0 }],
+        [{ "node": "Apollo: Create Sequence", "type": "main", "index": 0 }]
+      ]
+    },
+    "Apollo: Create Sequence": {
+      "main": [[{ "node": "Merge Sequence ID", "type": "main", "index": 0 }]]
+    },
+    "Merge Sequence ID": {
+      "main": [[{ "node": "Apollo: Add to Sequence", "type": "main", "index": 0 }]]
+    },
+    "Apollo: Add to Sequence": {
+      "main": [[{ "node": "Log: Auto-Push Success", "type": "main", "index": 0 }]]
+    },
+    "Log: Auto-Push Success": {
+      "main": [[{ "node": "Update Candidate: Pushed", "type": "main", "index": 0 }]]
+    },
+    "Update Candidate: Pushed": {
+      "main": [[{ "node": "Slack: Auto-Push Notification", "type": "main", "index": 0 }]]
+    },
+    "Slack: Auto-Push Notification": {
+      "main": [[{ "node": "Back to Batch Loop", "type": "main", "index": 0 }]]
+    },
+    "Add to Approval Queue": {
+      "main": [[{ "node": "Update Candidate: Queued", "type": "main", "index": 0 }]]
+    },
+    "Update Candidate: Queued": {
+      "main": [[{ "node": "Slack: Queue Notification", "type": "main", "index": 0 }]]
+    },
+    "Slack: Queue Notification": {
+      "main": [[{ "node": "Back to Batch Loop", "type": "main", "index": 0 }]]
+    },
+    "Back to Batch Loop": {
+      "main": [[{ "node": "Split: One Lead at a Time", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null
+}

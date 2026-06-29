@@ -1,0 +1,355 @@
+{
+  "name": "SDR-03: Approval Handler",
+  "nodes": [
+    {
+      "id": "sdr3-0003-0003-0003-000000000001",
+      "name": "Webhook: Approval Decision",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [160, 380],
+      "webhookId": "sdr-approval-decision",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sdr-approval-decision",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000002",
+      "name": "Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [380, 380],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\nif (!body.queue_id) throw new Error('Missing queue_id');\nif (!['approved','rejected'].includes(body.decision)) {\n  throw new Error('decision must be \"approved\" or \"rejected\"');\n}\n\nreturn [{\n  json: {\n    queue_id: body.queue_id,\n    decision: body.decision,\n    reviewer_notes: body.reviewer_notes || '',\n    reviewed_at: new Date().toISOString()\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000003",
+      "name": "Fetch Queue Item",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [600, 380],
+      "parameters": {
+        "operation": "get",
+        "tableId": "sdr_approval_queue",
+        "id": "={{ $json.queue_id }}"
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000004",
+      "name": "Fetch Candidate",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [820, 380],
+      "parameters": {
+        "operation": "get",
+        "tableId": "sdr_candidates",
+        "id": "={{ $json.candidate_id }}"
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000005",
+      "name": "Merge Decision Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 380],
+      "parameters": {
+        "jsCode": "const candidate = $input.first().json;\nconst queue = $('Fetch Queue Item').item.json;\nconst validation = $('Validate Request').item.json;\n\nreturn [{\n  json: {\n    ...candidate,\n    queue_id: queue.id,\n    decision: validation.decision,\n    reviewer_notes: validation.reviewer_notes,\n    reviewed_at: validation.reviewed_at,\n    email_subject: queue.email_subject,\n    email_body: queue.email_body,\n    email_word_count: queue.email_word_count,\n    signal_type: queue.signal_type || candidate.signal_type\n  }\n}];"
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000006",
+      "name": "IF: Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1260, 380],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            {
+              "id": "approved-check",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "approved",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+
+    {
+      "id": "sdr3-0003-0003-0003-000000000010",
+      "name": "Apollo: Find or Create Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1480, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/contacts",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  first_name: $json.first_name,\n  last_name: $json.last_name,\n  title: $json.title,\n  email: $json.email,\n  organization_name: $json.company_name,\n  website_url: $json.company_domain ? `https://${$json.company_domain}` : undefined,\n  linkedin_url: $json.linkedin_url,\n  label_names: [$env.APOLLO_SDR_LABEL || 'AI SDR lead list']\n}) }}",
+        "options": { "timeout": 20000 }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000011",
+      "name": "Apollo: Add to Sequence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1700, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.apollo.io/api/v1/emailer_campaigns/{{ $env.APOLLO_SDR_SEQUENCE_ID }}/add_contact_ids",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" },
+            { "name": "Cache-Control","value": "no-cache" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  api_key: $env.APOLLO_API_KEY,\n  contact_ids: [$('Apollo: Find or Create Contact').item.json.contact?.id || $('Apollo: Find or Create Contact').item.json.id]\n}) }}",
+        "options": { "timeout": 20000 }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000012",
+      "name": "Log: Push Success",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1920, 260],
+      "parameters": {
+        "operation": "insert",
+        "tableId": "sdr_apollo_pushes",
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "candidate_id",       "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "queue_id",           "fieldValue": "={{ $json.queue_id }}" },
+            { "fieldId": "apollo_contact_id",  "fieldValue": "={{ $('Apollo: Find or Create Contact').item.json.contact?.id }}" },
+            { "fieldId": "apollo_sequence_id", "fieldValue": "={{ $env.APOLLO_SDR_SEQUENCE_ID }}" },
+            { "fieldId": "push_method",        "fieldValue": "approved" },
+            { "fieldId": "push_status",        "fieldValue": "success" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000013",
+      "name": "Update Queue: Approved",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2140, 260],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_approval_queue",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",              "fieldValue": "={{ $json.queue_id }}" },
+            { "fieldId": "status",          "fieldValue": "approved" },
+            { "fieldId": "reviewer_notes",  "fieldValue": "={{ $json.reviewer_notes }}" },
+            { "fieldId": "reviewed_at",     "fieldValue": "={{ $json.reviewed_at }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000014",
+      "name": "Update Candidate: Pushed",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2360, 260],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",           "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "status",       "fieldValue": "pushed" },
+            { "fieldId": "processed_at", "fieldValue": "={{ $json.reviewed_at }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000015",
+      "name": "Slack: Approved Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [2580, 260],
+      "parameters": {
+        "operation": "post",
+        "channel": "={{ $env.SLACK_SDR_CHANNEL_ID }}",
+        "text": "✅ *Approved & Pushed to Apollo*\n*{{ $json.first_name }} {{ $json.last_name }}* — {{ $json.title }} @ {{ $json.company_name }}\nSignal: {{ $json.signal_type }} | Subject: _{{ $json.email_subject }}_\n{{ $json.reviewer_notes ? `Reviewer note: ${$json.reviewer_notes}` : '' }}",
+        "attachments": [],
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": { "id": "3", "name": "Slack Bot" }
+      }
+    },
+
+    {
+      "id": "sdr3-0003-0003-0003-000000000020",
+      "name": "Update Queue: Rejected",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1480, 500],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_approval_queue",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",             "fieldValue": "={{ $json.queue_id }}" },
+            { "fieldId": "status",         "fieldValue": "rejected" },
+            { "fieldId": "reviewer_notes", "fieldValue": "={{ $json.reviewer_notes }}" },
+            { "fieldId": "reviewed_at",    "fieldValue": "={{ $json.reviewed_at }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000021",
+      "name": "Update Candidate: Rejected",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1700, 500],
+      "parameters": {
+        "operation": "update",
+        "tableId": "sdr_candidates",
+        "matchingColumns": ["id"],
+        "fieldsUi": {
+          "fieldValues": [
+            { "fieldId": "id",           "fieldValue": "={{ $json.id }}" },
+            { "fieldId": "status",       "fieldValue": "disqualified" },
+            { "fieldId": "disqualification_reason", "fieldValue": "=MANUALLY_REJECTED — {{ $json.reviewer_notes || 'no reason given' }}" },
+            { "fieldId": "processed_at", "fieldValue": "={{ $json.reviewed_at }}" }
+          ]
+        }
+      },
+      "credentials": {
+        "supabaseApi": { "id": "1", "name": "Supabase Company Intelligence" }
+      }
+    },
+    {
+      "id": "sdr3-0003-0003-0003-000000000022",
+      "name": "Slack: Rejected Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1920, 500],
+      "parameters": {
+        "operation": "post",
+        "channel": "={{ $env.SLACK_SDR_CHANNEL_ID }}",
+        "text": "❌ *Rejected*\n*{{ $json.first_name }} {{ $json.last_name }}* — {{ $json.title }} @ {{ $json.company_name }}\n{{ $json.reviewer_notes ? `Reason: ${$json.reviewer_notes}` : 'No reason provided' }}",
+        "attachments": [],
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": { "id": "3", "name": "Slack Bot" }
+      }
+    },
+
+    {
+      "id": "sdr3-0003-0003-0003-000000000030",
+      "name": "Respond: Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2800, 380],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, decision: $('Merge Decision Context').item.json.decision, queue_id: $('Merge Decision Context').item.json.queue_id }) }}",
+        "options": { "responseCode": 200 }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Approval Decision": {
+      "main": [[{ "node": "Validate Request", "type": "main", "index": 0 }]]
+    },
+    "Validate Request": {
+      "main": [[{ "node": "Fetch Queue Item", "type": "main", "index": 0 }]]
+    },
+    "Fetch Queue Item": {
+      "main": [[{ "node": "Fetch Candidate", "type": "main", "index": 0 }]]
+    },
+    "Fetch Candidate": {
+      "main": [[{ "node": "Merge Decision Context", "type": "main", "index": 0 }]]
+    },
+    "Merge Decision Context": {
+      "main": [[{ "node": "IF: Approved?", "type": "main", "index": 0 }]]
+    },
+    "IF: Approved?": {
+      "main": [
+        [{ "node": "Apollo: Find or Create Contact", "type": "main", "index": 0 }],
+        [{ "node": "Update Queue: Rejected",          "type": "main", "index": 0 }]
+      ]
+    },
+    "Apollo: Find or Create Contact": {
+      "main": [[{ "node": "Apollo: Add to Sequence", "type": "main", "index": 0 }]]
+    },
+    "Apollo: Add to Sequence": {
+      "main": [[{ "node": "Log: Push Success", "type": "main", "index": 0 }]]
+    },
+    "Log: Push Success": {
+      "main": [[{ "node": "Update Queue: Approved", "type": "main", "index": 0 }]]
+    },
+    "Update Queue: Approved": {
+      "main": [[{ "node": "Update Candidate: Pushed", "type": "main", "index": 0 }]]
+    },
+    "Update Candidate: Pushed": {
+      "main": [[{ "node": "Slack: Approved Notification", "type": "main", "index": 0 }]]
+    },
+    "Slack: Approved Notification": {
+      "main": [[{ "node": "Respond: Success", "type": "main", "index": 0 }]]
+    },
+    "Update Queue: Rejected": {
+      "main": [[{ "node": "Update Candidate: Rejected", "type": "main", "index": 0 }]]
+    },
+    "Update Candidate: Rejected": {
+      "main": [[{ "node": "Slack: Rejected Notification", "type": "main", "index": 0 }]]
+    },
+    "Slack: Rejected Notification": {
+      "main": [[{ "node": "Respond: Success", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null
+}
