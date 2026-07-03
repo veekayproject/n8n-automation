@@ -1,0 +1,348 @@
+{
+  "name": "Avoma Call Transcript Email",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "avoma-transcript",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-input",
+      "name": "Avoma Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"received\": true } }}",
+        "options": {}
+      },
+      "id": "respond-ack",
+      "name": "Acknowledge Immediately",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        460,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst headers = item.headers || {};\nconst body = item.body || {};\n\nconst eventType = body.event || body.event_type || body.type || null;\nconst meeting = body.meeting || body;\nconst meetingUuid = meeting.uuid || meeting.meeting_uuid || body.meeting_uuid || body.object_id || body.uuid || null;\nconst receivedSignature = headers['x-avoma-signature'] || headers['X-Avoma-Signature'] || null;\n\nreturn [{\n  json: {\n    event_type: eventType,\n    meeting_uuid: meetingUuid,\n    received_signature: receivedSignature,\n    raw_body: JSON.stringify(body)\n  }\n}];"
+      },
+      "id": "extract-payload",
+      "name": "Extract Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.raw_body }}",
+        "secret": "={{ $env.AVOMA_WEBHOOK_SECRET }}",
+        "dataPropertyName": "computed_signature"
+      },
+      "id": "compute-signature",
+      "name": "Compute Signature",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        680,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst secretConfigured = !!$env.AVOMA_WEBHOOK_SECRET;\n// Skip verification when Avoma didn't sign the request or no secret is configured yet\nconst signatureValid = !secretConfigured || !d.received_signature || d.computed_signature === d.received_signature;\n\nreturn [{\n  json: {\n    ...d,\n    signature_valid: signatureValid\n  }\n}];"
+      },
+      "id": "validate-signature",
+      "name": "Validate Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.event_type }}",
+              "rightValue": "AINOTE",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "leftValue": "={{ $json.signature_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            },
+            {
+              "leftValue": "={{ $json.meeting_uuid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-valid-events",
+      "name": "Filter Valid Events",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.avoma.com/v1/meetings/' + $json.meeting_uuid }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "get-meeting",
+      "name": "Get Meeting Details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1340,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "4",
+          "name": "Avoma API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.avoma.com/v1/transcriptions?meeting_uuid=' + $('Filter Valid Events').item.json.meeting_uuid }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "get-transcript",
+      "name": "Get Meeting Transcript",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1560,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "4",
+          "name": "Avoma API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://api.avoma.com/v1/meetings/' + $('Filter Valid Events').item.json.meeting_uuid + '/notes' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "get-notes",
+      "name": "Get Meeting Notes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1780,
+        380
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "4",
+          "name": "Avoma API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const meeting = $('Get Meeting Details').item.json;\nconst transcriptResp = $('Get Meeting Transcript').item.json;\n\nlet notes = {};\ntry { notes = $('Get Meeting Notes').item.json || {}; } catch (e) { notes = {}; }\n\nconst title = meeting.subject || meeting.title || 'Avoma Call';\nconst dateStr = meeting.start_at\n  ? new Date(meeting.start_at).toLocaleString('en-US', { timeZone: 'America/New_York' })\n  : '';\nconst recordingUrl = meeting.url || meeting.avoma_url ||\n  (meeting.uuid ? `https://app.avoma.com/meetings/${meeting.uuid}` : '');\n\n// Avoma's transcript response shape can vary by API version - handle the common cases\nconst segments = Array.isArray(transcriptResp) ? transcriptResp\n  : Array.isArray(transcriptResp.results) ? transcriptResp.results\n  : Array.isArray(transcriptResp.transcript) ? transcriptResp.transcript\n  : [];\n\nconst transcriptHtml = segments.map(seg => {\n  const speaker = seg.speaker_name || seg.speaker || 'Speaker';\n  const text = seg.transcript || seg.text || seg.content || '';\n  const ts = seg.start_time !== undefined\n    ? `[${Math.floor(seg.start_time / 60)}:${String(Math.floor(seg.start_time % 60)).padStart(2, '0')}] `\n    : '';\n  return `<p><strong>${speaker}</strong> ${ts}<br>${text}</p>`;\n}).join('\\n') || '<p><em>Transcript not available yet - check the recording in Avoma.</em></p>';\n\nconst actionItems = (notes.action_items || []).map(a => `<li>${a.text || a}</li>`).join('');\nconst keyPoints = (notes.key_points || notes.summary_points || []).map(k => `<li>${k.text || k}</li>`).join('');\n\nconst html = `\n  <h2>Call Transcript: ${title}</h2>\n  <p><strong>Date:</strong> ${dateStr}</p>\n  ${recordingUrl ? `<p><a href=\"${recordingUrl}\">View recording &amp; full notes in Avoma</a></p>` : ''}\n  ${keyPoints ? `<h3>Key Points</h3><ul>${keyPoints}</ul>` : ''}\n  ${actionItems ? `<h3>Action Items</h3><ul>${actionItems}</ul>` : ''}\n  <h3>Transcript</h3>\n  ${transcriptHtml}\n`;\n\nreturn [{\n  json: {\n    subject: `Call Transcript: ${title}${dateStr ? ' - ' + dateStr : ''}`,\n    html\n  }\n}];"
+      },
+      "id": "format-email",
+      "name": "Format Transcript Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_USER }}",
+        "toEmail": "={{ $env.ALERT_EMAIL_TO }}",
+        "subject": "={{ $json.subject }}",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Transcript Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2220,
+        380
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "5",
+          "name": "SMTP Email"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Avoma Webhook": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Immediately",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Extract Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Payload": {
+      "main": [
+        [
+          {
+            "node": "Compute Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Signature": {
+      "main": [
+        [
+          {
+            "node": "Validate Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Signature": {
+      "main": [
+        [
+          {
+            "node": "Filter Valid Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Valid Events": {
+      "main": [
+        [
+          {
+            "node": "Get Meeting Details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Get Meeting Details": {
+      "main": [
+        [
+          {
+            "node": "Get Meeting Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Meeting Transcript": {
+      "main": [
+        [
+          {
+            "node": "Get Meeting Notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Meeting Notes": {
+      "main": [
+        [
+          {
+            "node": "Format Transcript Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Transcript Email": {
+      "main": [
+        [
+          {
+            "node": "Send Transcript Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    "avoma",
+    "notifications",
+    "email",
+    "transcript"
+  ],
+  "meta": {
+    "description": "Receives Avoma's AINOTE webhook when a call's transcript and AI notes are ready, fetches the full transcript + notes from the Avoma API, and emails a formatted transcript to the configured recipient."
+  }
+}

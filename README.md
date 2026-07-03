@@ -51,7 +51,8 @@ n8n-automation/
 │   │   ├── filings-10k.json
 │   │   └── linkedin-leadership.json
 │   └── notifications/
-│       └── alert-dispatcher.json
+│       ├── alert-dispatcher.json
+│       └── avoma-transcript-email.json  # Avoma call transcript → email
 ├── prompts/
 │   ├── system/                        # System prompts for each AI agent
 │   │   ├── master-agent.md
@@ -324,6 +325,14 @@ All agent prompts are in `prompts/`. Key prompts:
 - Verify the `openai-credentials` credential in n8n has a valid key
 - Check that `max_tokens` is not too low for the response schema
 - Use `gpt-4o-mini` — it's faster and cheaper for classification tasks
+
+---
+
+## Avoma Call Transcript Emails
+
+`workflows/notifications/avoma-transcript-email.json` emails you the full transcript (plus AI notes/action items) whenever Avoma finishes processing a call. It listens for Avoma's `AINOTE` webhook, fetches the transcript and notes from the Avoma API using the meeting UUID, and sends a formatted email via SMTP.
+
+See **[docs/avoma-webhook-setup.md](docs/avoma-webhook-setup.md)** for the full setup guide (Avoma API key, n8n credentials, subscribing the webhook with Avoma).
 
 ---
 
