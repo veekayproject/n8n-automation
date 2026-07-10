@@ -1,47 +1,49 @@
-# Avoma → OpenAI → Slack → Outlook Follow-Up Workflow
+# Avoma → OpenAI → Slack → Outlook Follow-Up Platform
 
-Automated, human-in-the-loop post-meeting follow-up. When Avoma finishes
-processing an external customer/prospect meeting, this system drafts a
-personalized follow-up email with OpenAI, sends it to the meeting owner (AE)
-in Slack for review/edit, and lets the AE **send it from their own Outlook
-inbox** (or save it as an Outlook draft) with one click. Every step is logged
-and — when HubSpot is connected — recorded against the contact, company, and
-deal.
+A single, self-contained application for automated, human-in-the-loop
+post-meeting follow-up. When Avoma finishes processing an external
+customer/prospect meeting, the app drafts a personalized follow-up email with
+OpenAI, sends it to the meeting owner (AE) in Slack for review/edit, and lets
+the AE **send it from their own Outlook inbox** (or save it as an Outlook draft)
+with one click. Every step is logged and — when HubSpot is connected — recorded
+against the contact, company, and deal.
 
-> **An email is never sent without explicit AE approval.** The workflow only
-> ever drafts. The AE reviews, optionally edits, and chooses to Send or Save
-> to Drafts.
+> **One app, one webhook URL, one database.** No n8n, no external orchestrator.
+> You deploy the service, point Avoma's webhook at it, and each AE connects
+> their Outlook once.
+
+> **An email is never sent without explicit AE approval.** The app only ever
+> drafts. The AE reviews, optionally edits, and chooses to Send or Save to Drafts.
 
 ---
 
-## How it works (7 steps)
+## How it works (7 steps, all inside one service)
 
-1. **Avoma webhook trigger** — Avoma fires a webhook when AI notes are ready.
-   The n8n workflow receives the meeting ID, pulls full meeting details, notes,
-   summary, transcript insights, action items, and participants.
-2. **Filter + dedupe** — Confirms the meeting is external (at least one
-   participant outside the internal domains), ignores internal meetings, and
-   guarantees a given meeting is processed only once (Postgres unique key).
+1. **Avoma webhook** (`POST /webhooks/avoma`) — Avoma calls this directly when
+   AI notes are ready. The app pulls full meeting details, notes, summary,
+   action items, and participants from Avoma.
+2. **Filter + dedupe** — Confirms the meeting is external (a participant outside
+   the internal domains), ignores internal meetings, and guarantees a meeting is
+   processed only once (Postgres unique key).
 3. **Generate email (OpenAI)** — Builds a strict, grounded prompt from the
    meeting data + the correct Vieu template (pricing-discussed vs. not) and
    generates subject + body. First call → new email; 2nd/3rd+ call → reply in
    the existing Outlook thread.
-4. **Slack review DM** — Posts an interactive Block Kit message as a **DM to
-   the AE** (the meeting owner) with prospect/company/meeting details, the
-   suggested subject + body, recipient + CC, Avoma link, and CRM link.
+4. **Slack review DM** — Posts an interactive Block Kit message as a **DM to the
+   AE** with prospect/company/meeting details, suggested subject + body,
+   recipient + CC, Avoma link, and CRM link.
 5. **Edit in Slack** — "Edit" opens a modal where the AE can change subject,
    body, To / CC / BCC and upload file attachments.
-6. **Send via Outlook** — The AE clicks **Send now** or **Save to Drafts**.
-   The email is sent/drafted from the AE's *own* Outlook mailbox via per-AE
-   delegated OAuth (appears in their Sent / Drafts folder). The VP GTM is
-   always kept in CC.
-7. **Status, audit log & CRM** — The Slack message updates with the final
-   status (Draft created → Waiting → Edited → Sent / Failed / Cancelled).
-   Everything is written to the audit log, and the sent email is logged in
-   HubSpot against the contact, company, and deal.
+6. **Send via Outlook** — The AE clicks **Send now** or **Save to Drafts**. The
+   email is sent/drafted from the AE's *own* Outlook mailbox via per-AE delegated
+   OAuth (appears in their Sent / Drafts folder). The VP GTM is always in CC.
+7. **Status, audit log & CRM** — The Slack message updates with the final status
+   (Draft created → Waiting → Edited → Sent / Failed / Cancelled). Everything is
+   written to the audit log, and the sent email is logged in HubSpot against the
+   contact, company, and deal.
 
 See [`docs/architecture.md`](docs/architecture.md) for the full data flow,
-sequence diagrams, API surface, and error-handling model.
+state machine, API surface, and error-handling model.
 
 ---
 
@@ -49,75 +51,96 @@ sequence diagrams, API surface, and error-handling model.
 
 ```
 avoma-followup-workflow/
-├── README.md                     # This file
+├── README.md
 ├── docs/
-│   ├── architecture.md           # Full architecture, data flow, sequences, APIs
-│   └── setup.md                  # Step-by-step deployment guide
-├── n8n/
-│   └── avoma-followup.workflow.json   # Importable n8n workflow (Steps 1–4)
-├── service/                      # Companion service (Steps 4–7)
+│   ├── architecture.md           # Data flow, state machine, auth, errors
+│   └── setup.md                  # Step-by-step deployment
+├── service/                      # The whole application
 │   ├── package.json
 │   ├── Dockerfile
 │   └── src/
 │       ├── index.js              # Express app + route wiring
-│       ├── config.js             # Loads env + config/config.json
+│       ├── config.js             # env + config/config.json
 │       ├── db.js                 # Postgres pool + migration runner
-│       ├── routes/               # avoma webhook, slack interactivity, oauth
-│       ├── services/             # avoma, openai, slack, outlook, hubspot, dedupe
-│       └── lib/                  # logger, retry, crypto
+│       ├── routes/
+│       │   ├── avomaWebhook.js       # POST /webhooks/avoma  (the entry point)
+│       │   ├── slackInteractivity.js # POST /slack/interactivity
+│       │   └── oauthOutlook.js       # per-AE Outlook OAuth connect
+│       ├── services/
+│       │   ├── avoma.js          # fetch meeting/notes/participants
+│       │   ├── classify.js       # external/internal, primary contact, pricing, sequence
+│       │   ├── pipeline.js       # the core engine: fetch→classify→draft→notify
+│       │   ├── openai.js         # grounded prompt + template → draft
+│       │   ├── slack.js          # review message, edit modal, updates, files
+│       │   ├── outlook.js        # Microsoft Graph send / draft / thread reply
+│       │   ├── sendEngine.js     # final Send/Save orchestration + status
+│       │   ├── hubspot.js        # log email on contact + company + deal
+│       │   ├── followups.js      # data access + state machine
+│       │   └── audit.js          # append-only audit trail
+│       └── lib/                  # logger, retry/backoff, crypto (token enc, sig verify)
 ├── supabase/
 │   └── schema.sql                # Postgres schema (audit, dedupe, tokens, AE map)
 ├── prompts/
 │   ├── system-followup.md        # OpenAI system prompt (strict grounding rules)
 │   └── user-followup.md          # User-message template (data injection)
 ├── templates/
-│   ├── pricing_discussed.md      # Vieu template #1 (pricing discussed)
-│   └── pricing_not_discussed.md  # Vieu template #2 (pricing not discussed)
+│   ├── pricing_discussed.md      # Vieu template #1
+│   └── pricing_not_discussed.md  # Vieu template #2
 ├── config/
 │   └── config.example.json       # Internal domains, always-CC, asset links, etc.
-├── docker-compose.yml            # Postgres + companion service
+├── docker-compose.yml            # Postgres + the app
 └── .env.example                  # All secrets / connection strings
 ```
 
 ---
 
-## Two deployment surfaces, one Postgres
+## Public endpoints (all on the one service)
 
-| Concern | Handled by | Public URL you expose |
+| Endpoint | Purpose | Where the URL goes |
 |---|---|---|
-| Avoma webhook, data fetch, filter, dedupe, OpenAI draft, first Slack post | **n8n workflow** | `https://<n8n-host>/webhook/avoma-followup` ← paste this into Avoma |
-| Slack interactivity (Edit modal, buttons, file upload) | **companion service** | `https://<service-host>/slack/interactivity` ← Slack app Interactivity URL |
-| Per-AE Outlook OAuth consent + callback | **companion service** | `https://<service-host>/oauth/outlook/callback` |
-| Outlook send/draft, HubSpot logging, status updates, audit | **companion service** | (internal) |
-
-Both read/write the same Postgres database (`supabase/schema.sql`).
+| `POST /webhooks/avoma` | Meeting trigger + full pipeline | Paste into **Avoma** webhook settings |
+| `POST /slack/interactivity` | Edit modal, Send / Save / Cancel buttons | **Slack app** Interactivity request URL |
+| `GET /oauth/outlook/start` · `/callback` | Per-AE Outlook OAuth connect | Each AE visits `/start` once |
+| `POST /webhooks/avoma/reprocess/:uuid` | Manual re-run for a meeting (testing) | internal, secret-protected |
+| `GET /health` | Liveness / DB check | monitoring |
 
 ---
 
 ## Quick start
 
-1. `cp .env.example .env` and fill in secrets (see [`docs/setup.md`](docs/setup.md)).
-2. `cp config/config.example.json config/config.json` and set your internal
-   domains, always-CC address (VP GTM), and static asset links.
-3. `docker compose up -d` — starts Postgres + the companion service and applies
-   `supabase/schema.sql`.
-4. Import `n8n/avoma-followup.workflow.json` into n8n, set credentials, activate.
-5. Register the Slack app (Interactivity URL + scopes) and the Azure app (per-AE
-   Outlook OAuth) — details in `docs/setup.md`.
-6. Each AE visits `https://<service-host>/oauth/outlook/start` once to connect
-   their inbox.
-7. Paste the n8n webhook URL into Avoma's webhook settings.
+```bash
+cp .env.example .env                       # fill in secrets
+cp config/config.example.json config/config.json   # internal domains, VP GTM CC, asset links
+docker compose up -d                       # Postgres + app, applies supabase/schema.sql
+curl localhost:8080/health                 # {"ok":true}
+```
+
+Then:
+1. Register the Slack app (Interactivity URL + scopes) and the Azure app (per-AE
+   Outlook OAuth) — see [`docs/setup.md`](docs/setup.md).
+2. Each AE visits `https://<host>/oauth/outlook/start?ae=<their-email>` once to
+   connect their inbox.
+3. Paste `https://<host>/webhooks/avoma` into Avoma's webhook settings. Done.
 
 ---
 
 ## Values you must provide
 
-These are placeholders in `config/config.example.json` and `.env.example`:
+Placeholders live in `config/config.example.json` and `.env.example`:
 
 - **Internal domains** to exclude — default `["vieu.com"]`
 - **Always-CC address** — your **VP GTM** email
-- **Static asset links** — one-pager, deck, "Vieu vs Team Link" comparison,
-  case study, "Best practices for orchestrating warm intros", security/privacy
-- **HubSpot portal ID** — for building CRM deep links
-- **Avoma API key**, **OpenAI API key**, **Slack bot/signing secret**,
-  **Azure (Outlook) client ID/secret**, **HubSpot token**, **Postgres URL**
+- **Static asset links** — one-pager, deck, "Vieu vs Team Link" comparison, case
+  study, "Best practices for orchestrating warm intros", security/privacy
+- **HubSpot portal ID** — for CRM deep links
+- **API keys / secrets** — Avoma, OpenAI, Slack (bot + signing), Azure (Outlook)
+  client id/secret, HubSpot token, Postgres URL
+
+---
+
+## Deploying it somewhere simple
+
+It's a plain Node 20 service + Postgres, so it runs anywhere: `docker compose up`
+on a VM, or a container host (Render, Railway, Fly, Replit, Azure Container
+Apps). The only requirements are a public HTTPS URL (for the Avoma webhook,
+Slack interactivity, and the Outlook OAuth callback) and a Postgres database.

@@ -3,7 +3,7 @@ import express from 'express';
 import config from './config.js';
 import { log } from './lib/logger.js';
 import { runMigrations, pool } from './db.js';
-import { internalRouter } from './routes/internal.js';
+import { avomaRouter } from './routes/avomaWebhook.js';
 import { slackRouter } from './routes/slackInteractivity.js';
 import { oauthRouter } from './routes/oauthOutlook.js';
 
@@ -15,8 +15,8 @@ app.get('/health', async (_req, res) => {
   catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 
-// Routers mount their own body parsers (raw body needed for Slack signature).
-app.use('/internal', internalRouter);
+// Routers mount their own body parsers (raw body needed for signatures).
+app.use('/webhooks', avomaRouter);   // <-- paste /webhooks/avoma into Avoma
 app.use('/slack', slackRouter);
 app.use('/oauth/outlook', oauthRouter);
 

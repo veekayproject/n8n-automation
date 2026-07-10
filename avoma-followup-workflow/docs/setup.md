@@ -1,14 +1,14 @@
 # Setup & Deployment Guide
 
-This guide gets the whole pipeline running: Postgres, the companion service, the
-n8n workflow, and the Slack / Azure / HubSpot / Avoma integrations.
+This guide gets the whole pipeline running: Postgres, the application, and the
+Slack / Azure / HubSpot / Avoma integrations. It's one service — no n8n.
 
 ---
 
 ## 0. Prerequisites
 
 - Docker + Docker Compose (or Node 20+ and a Postgres you manage)
-- An n8n instance (cloud or self-hosted)
+- A public HTTPS URL for the service (VM, Render/Railway/Fly/Replit, tunnel, …)
 - Admin access to: Avoma, a Slack workspace, an Azure AD tenant, HubSpot
 
 ---
@@ -59,16 +59,14 @@ the public HTTPS URL — it's used to build the Outlook consent + callback links
 ## 3. Avoma
 
 1. Create an API token → `AVOMA_API_KEY` in `.env`.
-2. In n8n, create an **HTTP Header Auth** credential named
-   `Avoma API (Authorization: Bearer)` with header `Authorization` =
-   `Bearer <AVOMA_API_KEY>` and attach it to the three Avoma HTTP nodes.
-3. Configure an Avoma **webhook** that fires when AI notes / analysis are ready,
-   pointing at your n8n webhook URL (step 6). If Avoma signs webhooks, set
-   `AVOMA_WEBHOOK_SECRET`.
+2. Configure an Avoma **webhook** that fires when AI notes / analysis are ready,
+   pointing at `https://<service-host>/webhooks/avoma`. If Avoma signs webhooks,
+   set `AVOMA_WEBHOOK_SECRET` (the app verifies the signature; if unset,
+   verification is skipped).
 
-> The `Validate Event` node accepts several event names
+> The webhook handler (`routes/avomaWebhook.js`) accepts several event names
 > (`notes_ready`, `transcript_ready`, `meeting_processed`, …). Adjust the
-> `READY` list in that node to match the exact event your Avoma account emits.
+> `READY_EVENTS` list to the exact event your Avoma account emits.
 
 ---
 
@@ -103,34 +101,25 @@ the public HTTPS URL — it's used to build the Outlook consent + callback links
 
 ---
 
-## 6. n8n workflow
+## 6. Point Avoma at the app
 
-1. Import `n8n/avoma-followup.workflow.json`.
-2. Attach the Avoma HTTP Header Auth credential to the three Avoma nodes.
-3. Set n8n environment variables (Settings → Variables, or host env):
-   - `SERVICE_BASE_URL` = `https://<service-host>`
-   - `INTERNAL_SHARED_SECRET` = same value as the service `.env`
-   - Optional: `INTERNAL_DOMAINS`, `TREAT_AS_INTERNAL_EMAILS`, `PRICING_KEYWORDS`
-4. **Activate** the workflow, then copy its production webhook URL:
-   `https://<n8n-host>/webhook/avoma-followup` — paste it into Avoma (step 3).
+That's the whole integration — there is no separate workflow to import. Once the
+service is running behind HTTPS:
 
-### n8n → service payload (`/internal/draft-created`)
+1. Paste `https://<service-host>/webhooks/avoma` into Avoma's webhook settings
+   (step 3).
+2. Optional env overrides for classification live in `.env` / `config/config.json`:
+   `internal_domains`, `treat_as_internal_emails`, `pricing.keywords`.
 
-The `Normalize & Classify` node emits this shape; the service generates the email
-from it:
+To test without a live meeting, replay a payload:
 
-```json
-{
-  "meeting_uuid": "…", "meeting_title": "…", "meeting_start": "…", "meeting_url": "…",
-  "owner_email": "ae@vieu.com", "owner_name": "…",
-  "prospect_name": "…", "prospect_first_name": "…", "prospect_title": "…",
-  "prospect_email": "…", "prospect_company": "…",
-  "external_participants": [ { "name": "", "email": "", "company": "", "title": "" } ],
-  "is_external": true, "call_sequence": 1, "reply_mode": "new_email",
-  "pricing_discussed": false, "incomplete_notes": false,
-  "meeting": { "summary": "", "keyPoints": [], "painPoints": [], "questions": [],
-               "nextSteps": [], "actionItems": [], "aeCommitments": [] }
-}
+```bash
+curl -X POST https://<service-host>/webhooks/avoma \
+  -H 'Content-Type: application/json' \
+  -d '{"event":"notes_ready","meeting_uuid":"<real-avoma-uuid>"}'
+# or force a full reprocess of a specific meeting:
+curl -X POST https://<service-host>/webhooks/avoma/reprocess/<uuid> \
+  -H "x-internal-secret: $INTERNAL_SHARED_SECRET"
 ```
 
 ---
@@ -148,9 +137,9 @@ from it:
 
 ## 8. End-to-end test
 
-1. Run an external test meeting through Avoma (or replay a webhook payload to the
-   n8n URL).
-2. Confirm: n8n returns `{ok:true}`, the AE gets a Slack DM with the draft.
+1. Run an external test meeting through Avoma (or replay a webhook payload to
+   `/webhooks/avoma` as shown in §6).
+2. Confirm: the app returns `202 accepted`, the AE gets a Slack DM with the draft.
 3. Click **Edit** → change subject/body/recipients, upload a file → **Save**.
 4. Click **Save to Drafts** → verify the draft appears in the AE's Outlook Drafts
    with attachments. Then try **Send now** on another test → verify it lands in
