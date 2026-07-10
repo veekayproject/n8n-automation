@@ -1,0 +1,18 @@
+{
+  "name": "avoma-followup-service",
+  "version": "1.0.0",
+  "description": "Companion service for the Avoma→OpenAI→Slack→Outlook follow-up workflow: Slack interactivity, per-AE Outlook OAuth, Microsoft Graph send/draft, HubSpot logging, audit log.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "migrate": "node src/db.js --migrate",
+    "dev": "node --watch src/index.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@slack/web-api": "^7.0.4",
+    "express": "^4.19.2",
+    "pg": "^8.11.5"
+  }
+}

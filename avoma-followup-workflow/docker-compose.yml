@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: followup
+      POSTGRES_PASSWORD: followup
+      POSTGRES_DB: followup
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U followup"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  service:
+    build:
+      context: ./service
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://followup:followup@postgres:5432/followup
+      RUN_MIGRATIONS: "true"
+      CONFIG_PATH: /config/config.json
+    volumes:
+      # mount project-root config + prompts + templates + schema for the service to read
+      # (resolved at "/" inside the container to match the code's path lookups)
+      - ./config:/config:ro
+      - ./prompts:/prompts:ro
+      - ./templates:/templates:ro
+      - ./supabase:/supabase:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

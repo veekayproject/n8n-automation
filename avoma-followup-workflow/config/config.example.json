@@ -1,0 +1,69 @@
+{
+  "$comment": "Copy to config/config.json and fill in. Non-secret operational config. Secrets live in .env.",
+
+  "internal_domains": ["vieu.com"],
+  "$comment_internal_domains": "Meetings with NO participant outside these domains are treated as internal and ignored.",
+
+  "always_cc": ["REPLACE_WITH_VP_GTM_EMAIL@vieu.com"],
+  "$comment_always_cc": "Kept in CC on every outgoing follow-up even though they are internal (e.g. VP GTM).",
+
+  "treat_as_internal_emails": [],
+  "$comment_treat_as_internal_emails": "Optional: specific external addresses (partners/vendors) that should NOT count as a prospect.",
+
+  "avoma_meeting_base_url": "https://app.avoma.com/meetings/",
+  "$comment_avoma_meeting_base_url": "Meeting link = base + meeting_uuid.",
+
+  "hubspot": {
+    "enabled": true,
+    "portal_id": "REPLACE_WITH_HUBSPOT_PORTAL_ID",
+    "log_scope": "contact_company_deal"
+  },
+
+  "sender": {
+    "signature_name": "Shivang",
+    "signature_title": "Account Executive",
+    "$comment": "Fallbacks only. Real signature is derived per-AE from ae_accounts when available."
+  },
+
+  "static_assets": {
+    "one_pager_url": "https://REPLACE/one-pager",
+    "deck_url": "https://REPLACE/deck",
+    "comparison_vieu_vs_teamlink_url": "https://REPLACE/vieu-vs-teamlink",
+    "case_study_url": "https://REPLACE/case-study",
+    "best_practices_warm_intros_url": "https://REPLACE/best-practices-warm-intros",
+    "security_privacy_url": "https://REPLACE/security-and-data-privacy",
+    "$comment": "Referenced in the templates. The four collateral items (one-pager, deck, comparison, case study) can also be pre-attached to the Outlook draft if attach_standard_collateral=true."
+  },
+
+  "attachments": {
+    "attach_standard_collateral": false,
+    "$comment": "If true, the four standard collateral files (stored at collateral_paths) are pre-attached to every draft; the AE can still add more in Slack.",
+    "collateral_paths": []
+  },
+
+  "pricing": {
+    "detection": "auto",
+    "$comment_detection": "auto = infer from notes/transcript keywords; the AE can override in the Slack modal (Pricing discussed? toggle).",
+    "keywords": ["pricing", "price", "cost", "$", "per year", "/year", "annual", "quote", "budget"],
+    "standard_pricing_block_markdown": "Pricing details:\n\nVieu Core (Signal-Based Accounts Prioritization + Contextual Warm Intro Paths) - Unlimited Users -\n\nGoal: Unlock strong connections via your combined network to your top priority accounts.\nFull Access: 1000 accounts at $12.5K/year.\n\nOnboarding Plan:\n\nWeek 1 - Network Mapping and Graph Building + Mining and configuring lists of Target Accounts.\nWeek 2 - Custom Signals + ICP Refinement + Working sessions\nWeek 3 - onwards - Complete Rollout - Mining & Pinning Connections + Orchestration and Refinement of Connection Paths.",
+    "$comment_standard_pricing_block": "Used ONLY when pricing was discussed AND matches the standard package. If different numbers were discussed, the model uses the actual figures from the meeting notes and this block is suppressed."
+  },
+
+  "threading": {
+    "reply_from_second_call": true,
+    "$comment": "First/discovery call => new email. Second call onward => reply in the existing Outlook thread with the prospect (found via Graph conversation search)."
+  },
+
+  "slack": {
+    "delivery": "dm",
+    "$comment_delivery": "dm = direct message to the meeting owner (AE).",
+    "fallback_notify_channel": "",
+    "$comment_fallback_notify_channel": "Optional channel id to notify if the AE cannot be resolved or has not connected Outlook."
+  },
+
+  "openai": {
+    "model": "gpt-4o",
+    "temperature": 0.4,
+    "max_output_tokens": 900
+  }
+}
