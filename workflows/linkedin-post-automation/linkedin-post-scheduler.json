@@ -1,0 +1,236 @@
+{
+  "name": "LinkedIn Post Scheduler + Live Notifier",
+  "nodes": [
+    {
+      "id": "bb000002-0000-0000-0000-000000000001",
+      "name": "Schedule: Every 5 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [160, 300],
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 5 }] }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000002",
+      "name": "Manual Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [160, 460],
+      "webhookId": "run-linkedin-scheduler-manual",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-linkedin-scheduler",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000003",
+      "name": "Read Posts Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [420, 380],
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "options": { "headerRow": 1 }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000004",
+      "name": "Find Due Posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 380],
+      "parameters": {
+        "jsCode": "// Sheet columns expected (header row 1):\n//   row_id, status, scheduled_time (ISO 8601 or 'YYYY-MM-DD HH:mm'),\n//   commentary (post text), media_url (optional image), media_title (optional),\n//   post_urn (filled after posting), post_url (filled after posting)\n//\n// A post is DUE when: status is empty/'scheduled' AND scheduled_time <= now.\n// We publish the FIRST due post per run to stay well within LinkedIn rate limits\n// and to keep each execution simple + idempotent.\n\nconst rows = $input.all().map(i => i.json);\nconst now = new Date();\n\nconst parseTime = (v) => {\n  if (!v) return null;\n  // Accept ISO or 'YYYY-MM-DD HH:mm' (treated as UTC if no tz given).\n  const s = String(v).trim().replace(' ', 'T');\n  const d = new Date(s.length <= 16 ? s + ':00Z' : s);\n  return isNaN(d.getTime()) ? null : d;\n};\n\nconst due = rows.filter(r => {\n  const status = String(r.status || '').toLowerCase().trim();\n  const isPending = status === '' || status === 'scheduled' || status === 'queued';\n  if (!isPending) return false;\n  const t = parseTime(r.scheduled_time);\n  if (!t) return false;\n  return t.getTime() <= now.getTime();\n}).filter(r => String(r.commentary || '').trim().length > 0);\n\nif (due.length === 0) {\n  // Nothing to do this run — return empty so downstream nodes are skipped.\n  return [];\n}\n\n// Publish the earliest-scheduled due post.\ndue.sort((a, b) => parseTime(a.scheduled_time) - parseTime(b.scheduled_time));\nconst post = due[0];\nconsole.log(`Publishing due post row_id=${post.row_id} scheduled_time=${post.scheduled_time}`);\nreturn [{ json: post }];"
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000005",
+      "name": "Build LinkedIn Post Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 380],
+      "parameters": {
+        "jsCode": "// Build the request body for LinkedIn's Posts API (Community Management API).\n// Docs: POST https://api.linkedin.com/rest/posts\n// Author must be the ORGANIZATION urn: 'urn:li:organization:<ORG_ID>'.\nconst p = $input.first().json;\nconst orgUrn = `urn:li:organization:${$env.LINKEDIN_ORG_ID}`;\n\n// Escape nothing special for commentary; LinkedIn accepts plain text + hashtags.\nconst body = {\n  author: orgUrn,\n  commentary: String(p.commentary),\n  visibility: 'PUBLIC',\n  distribution: {\n    feedDistribution: 'MAIN_FEED',\n    targetEntities: [],\n    thirdPartyDistributionChannels: []\n  },\n  lifecycleState: 'PUBLISHED',\n  isReshareDisabledByAuthor: false\n};\n\n// NOTE: Image/video posts require a separate media-upload step (initializeUpload\n// -> PUT bytes -> reference the returned image urn here). Left out of the base\n// flow; add a 'Register + Upload Image' branch when you need media posts.\n\nreturn [{ json: { row_id: p.row_id, scheduled_time: p.scheduled_time, commentary: p.commentary, linkedin_body: body } }];"
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000006",
+      "name": "Publish to Company Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.linkedin.com/rest/posts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "linkedInOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "LinkedIn-Version", "value": "202506" },
+            { "name": "X-Restli-Protocol-Version", "value": "2.0.0" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.linkedin_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "linkedInOAuth2Api": { "id": "linkedin-credentials", "name": "LinkedIn Company Page OAuth2" }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000007",
+      "name": "Extract Post URN (it's LIVE)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1380, 380],
+      "parameters": {
+        "jsCode": "// LinkedIn returns the created post URN in the 'x-restli-id' (aka 'x-linkedin-id')\n// response header. Its presence == the post is now live on the page.\nconst res = $input.first().json;\nconst headers = res.headers || {};\nconst urn = headers['x-restli-id'] || headers['x-linkedin-id'] || (res.body && res.body.id) || null;\n\nif (!urn) {\n  throw new Error('Post may not have published: no post URN returned. Response: ' + JSON.stringify(res).slice(0, 500));\n}\n\n// Public URL for a share/ugcPost URN.\n// urn:li:share:123  -> https://www.linkedin.com/feed/update/urn:li:share:123\nconst postUrl = `https://www.linkedin.com/feed/update/${urn}`;\n\nconst meta = $('Build LinkedIn Post Body').first().json;\nreturn [{\n  json: {\n    row_id: meta.row_id,\n    post_urn: urn,\n    post_url: postUrl,\n    commentary: meta.commentary,\n    published_at: new Date().toISOString()\n  }\n}];"
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000008",
+      "name": "Mark Row Posted (Sheet)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1620, 240],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Posts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "row_id": "={{ $json.row_id }}",
+            "status": "posted",
+            "post_urn": "={{ $json.post_urn }}",
+            "post_url": "={{ $json.post_url }}"
+          },
+          "matchingColumns": ["row_id"]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": { "id": "10", "name": "Google Sheets OAuth2" }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000009",
+      "name": "Format Notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1620, 480],
+      "parameters": {
+        "jsCode": "const p = $('Extract Post URN (it\\'s LIVE)').first().json;\nconst preview = String(p.commentary).replace(/\\s+/g, ' ').slice(0, 180) + (p.commentary.length > 180 ? '\\u2026' : '');\n\n// ---- Slack Block Kit ----\nconst slack_blocks = [\n  { type: 'header', text: { type: 'plain_text', text: '\\ud83d\\ude80 Company LinkedIn post is LIVE \\u2014 please engage!', emoji: true } },\n  { type: 'section', text: { type: 'mrkdwn', text: `*Post preview:*\\n>${preview}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: 'Please *like, comment, and reshare* in the next 30 min to boost reach \\ud83d\\ude4c' } },\n  { type: 'actions', elements: [ { type: 'button', text: { type: 'plain_text', text: 'Open the post', emoji: true }, url: p.post_url, style: 'primary' } ] },\n  { type: 'context', elements: [ { type: 'mrkdwn', text: `_Published ${new Date(p.published_at).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET \\u2022 ${p.post_urn}_` } ] }\n];\n\n// ---- Teams payload (consumed by a Power Automate 'Workflows' webhook) ----\n// The Teams flow template maps these fields into an Adaptive Card.\nconst teams_payload = {\n  title: '\\ud83d\\ude80 Company LinkedIn post is LIVE \\u2014 please engage!',\n  preview: preview,\n  callToAction: 'Please like, comment, and reshare in the next 30 min to boost reach.',\n  postUrl: p.post_url,\n  postUrn: p.post_urn,\n  publishedAt: p.published_at\n};\n\nreturn [{ json: { slack_blocks, teams_payload } }];"
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000010",
+      "name": "Notify Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.1,
+      "position": [1880, 380],
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.SLACK_CHANNEL_ID || '#marketing' }}",
+          "mode": "id"
+        },
+        "blocksUi": "={{ JSON.stringify($json.slack_blocks) }}",
+        "otherOptions": { "includeLinkToWorkflow": false }
+      },
+      "credentials": {
+        "slackOAuth2Api": { "id": "slack-credentials", "name": "Slack OAuth2" }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000011",
+      "name": "Notify Teams",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1880, 560],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.TEAMS_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.teams_payload) }}",
+        "options": { "timeout": 10000 }
+      }
+    },
+    {
+      "id": "bb000002-0000-0000-0000-000000000012",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2140, 380],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'published', post_url: $('Extract Post URN (it\\'s LIVE)').first().json.post_url }) }}"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: Every 5 min": { "main": [[{ "node": "Read Posts Sheet", "type": "main", "index": 0 }]] },
+    "Manual Webhook Trigger": { "main": [[{ "node": "Read Posts Sheet", "type": "main", "index": 0 }]] },
+    "Read Posts Sheet": { "main": [[{ "node": "Find Due Posts", "type": "main", "index": 0 }]] },
+    "Find Due Posts": { "main": [[{ "node": "Build LinkedIn Post Body", "type": "main", "index": 0 }]] },
+    "Build LinkedIn Post Body": { "main": [[{ "node": "Publish to Company Page", "type": "main", "index": 0 }]] },
+    "Publish to Company Page": { "main": [[{ "node": "Extract Post URN (it's LIVE)", "type": "main", "index": 0 }]] },
+    "Extract Post URN (it's LIVE)": {
+      "main": [[
+        { "node": "Mark Row Posted (Sheet)", "type": "main", "index": 0 },
+        { "node": "Format Notification", "type": "main", "index": 0 }
+      ]]
+    },
+    "Format Notification": {
+      "main": [[
+        { "node": "Notify Slack", "type": "main", "index": 0 },
+        { "node": "Notify Teams", "type": "main", "index": 0 }
+      ]]
+    },
+    "Notify Slack": { "main": [[{ "node": "Respond", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": ["linkedin", "social", "scheduling", "notifications"],
+  "meta": {
+    "description": "Reads scheduled posts from a Google Sheet, publishes the earliest due post to the company LinkedIn page via the Community Management API, then fans out a 'post is live, please engage' alert to Slack (Block Kit) and Microsoft Teams (Power Automate Workflows webhook). The presence of the returned post URN is the reliable 'it is live' signal."
+  }
+}
